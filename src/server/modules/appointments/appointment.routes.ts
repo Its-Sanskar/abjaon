@@ -5,6 +5,8 @@ import { authenticate } from '../../middlewares/auth.middleware.js';
 import { RequestWithId } from '../../middlewares/request-logger.js';
 import { z } from 'zod';
 import { AppointmentStatus, UserRole } from '../../../shared/enums.js';
+import { generateAppointmentNumber, generateInvoiceNumber } from './appointment-number.util.js';
+import { isSlotInFuture, parseClinicSlotTimestamp } from '../../utils/date-time.util.js';
 
 export const appointmentRoutes = Router();
 
@@ -12,11 +14,11 @@ const createAppointmentSchema = z.object({
   clinicId: z.string().min(1),
   doctorId: z.string().min(1),
   slotId: z.string().min(1),
-  reasonForVisit: z.string().min(3, 'Reason for visit must be at least 3 characters'),
+  reasonForVisit: z.string().trim().min(3, 'Reason for visit must be at least 3 characters'),
   patientId: z.string().optional(), // For clinic staff walk-in bookings
 });
 
-// POST /api/v1/appointments (Book Appointment with Concurrency Protection)
+// POST /api/v1/appointments (Book Appointment with Concurrency, Clinic-Doctor & Past-Slot Protection)
 appointmentRoutes.post('/', authenticate, async (req: RequestWithId, res: Response, next: NextFunction) => {
   try {
     const validated = createAppointmentSchema.parse(req.body);
@@ -25,6 +27,9 @@ appointmentRoutes.post('/', authenticate, async (req: RequestWithId, res: Respon
     let effectivePatientId = authPatientId;
 
     if (role === UserRole.CLINIC_STAFF || role === UserRole.CLINIC_ADMIN) {
+      if (authClinicId && validated.clinicId !== authClinicId) {
+        return sendError(res, 'CLINIC_SCOPE_MISMATCH', 'Clinic staff can only book appointments for their own clinic.', 403);
+      }
       if (!validated.patientId) {
         return sendError(res, 'PATIENT_REQUIRED', 'patientId is required when booking as clinic staff.', 400);
       }
@@ -35,39 +40,135 @@ appointmentRoutes.post('/', authenticate, async (req: RequestWithId, res: Respon
       return sendError(res, 'FORBIDDEN', 'No associated patient profile found.', 403);
     }
 
-    // CONCURRENCY-SAFE TRANSACTION
+    // Verify clinic is active & verified, doctor is active & verified, and doctor is actively linked to this clinic
+    const [clinic, association] = await Promise.all([
+      prisma.clinic.findFirst({
+        where: {
+          id: validated.clinicId,
+          isActive: true,
+          isVerified: true,
+          deletedAt: null,
+        },
+        select: { id: true, name: true },
+      }),
+      prisma.doctorClinicAssociation.findUnique({
+        where: {
+          doctorId_clinicId: {
+            doctorId: validated.doctorId,
+            clinicId: validated.clinicId,
+          },
+        },
+        include: {
+          doctor: {
+            select: { id: true, isActive: true, isVerified: true, deletedAt: true, fullName: true },
+          },
+        },
+      }),
+    ]);
+
+    if (!clinic) {
+      return sendError(res, 'CLINIC_UNAVAILABLE', 'Selected clinic is not active or verified.', 404);
+    }
+
+    if (
+      !association ||
+      !association.isActive ||
+      !association.doctor.isActive ||
+      !association.doctor.isVerified ||
+      association.doctor.deletedAt
+    ) {
+      return sendError(
+        res,
+        'DOCTOR_UNAVAILABLE',
+        'Selected doctor is not verified or currently available at this clinic.',
+        400
+      );
+    }
+
+    // ATOMIC CONCURRENCY-SAFE TRANSACTION (PostgreSQL & Multi-Process Safe)
     const result = await prisma.$transaction(async (tx) => {
-      // 1. Check & Lock Slot
-      const slot = await tx.doctorAvailabilitySlot.findUnique({
-        where: { id: validated.slotId },
-        include: { doctor: true, clinic: true },
+      // 1. Atomic Compare-And-Swap (CAS) update on slot scoped strictly to clinicId + doctorId
+      const slotUpdate = await tx.doctorAvailabilitySlot.updateMany({
+        where: {
+          id: validated.slotId,
+          clinicId: validated.clinicId,
+          doctorId: validated.doctorId,
+          isBooked: false,
+          isCancelled: false,
+        },
+        data: {
+          isBooked: true,
+        },
       });
 
-      if (!slot) {
-        const err: any = new Error('The selected slot does not exist.');
-        err.code = 'SLOT_NOT_FOUND';
-        err.statusCode = 404;
-        throw err;
-      }
+      if (slotUpdate.count === 0) {
+        const existingSlot = await tx.doctorAvailabilitySlot.findUnique({
+          where: { id: validated.slotId },
+        });
 
-      if (slot.isBooked || slot.isCancelled) {
+        if (!existingSlot) {
+          const err: any = new Error('The selected slot does not exist.');
+          err.code = 'SLOT_NOT_FOUND';
+          err.statusCode = 404;
+          throw err;
+        }
+
+        if (existingSlot.clinicId !== validated.clinicId || existingSlot.doctorId !== validated.doctorId) {
+          const err: any = new Error('The selected slot does not belong to the chosen clinic and doctor.');
+          err.code = 'SLOT_MISMATCH';
+          err.statusCode = 400;
+          throw err;
+        }
+
         const err: any = new Error('The selected appointment slot is no longer available.');
         err.code = 'SLOT_ALREADY_BOOKED';
         err.statusCode = 409;
         throw err;
       }
 
-      // 2. Mark Slot as Booked
-      await tx.doctorAvailabilitySlot.update({
-        where: { id: slot.id },
-        data: { isBooked: true },
+      // Fetch slot and doctor metadata for validation and invoice creation
+      const slot = await tx.doctorAvailabilitySlot.findUniqueOrThrow({
+        where: { id: validated.slotId },
+        include: { doctor: true, clinic: { include: { city: true } } },
       });
 
-      // 3. Generate sequential appointment number
-      const count = await tx.appointment.count();
-      const appointmentNumber = `APT-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(count + 1).padStart(4, '0')}`;
+      // 2. Reject booking slots that have already elapsed
+      if (!isSlotInFuture(slot.slotDate, slot.startTime)) {
+        const err: any = new Error('Cannot book a time slot that has already passed. Please select an upcoming slot.');
+        err.code = 'SLOT_IN_PAST';
+        err.statusCode = 400;
+        throw err;
+      }
 
-      // 4. Create Appointment
+      // 3. Prevent patient double-booking at the exact same date & start time
+      const conflictingAppointment = await tx.appointment.findFirst({
+        where: {
+          patientId: effectivePatientId,
+          status: {
+            notIn: [AppointmentStatus.CANCELLED, AppointmentStatus.NO_SHOW],
+          },
+          slot: {
+            slotDate: slot.slotDate,
+            startTime: slot.startTime,
+          },
+        },
+        select: { id: true, appointmentNumber: true },
+      });
+
+      if (conflictingAppointment) {
+        const err: any = new Error(
+          `You already have an active booking (${conflictingAppointment.appointmentNumber}) at ${slot.startTime} on ${slot.slotDate}.`
+        );
+        err.code = 'DOUBLE_BOOKING_CONFLICT';
+        err.statusCode = 409;
+        throw err;
+      }
+
+      // 4. Generate collision-free, human-readable identifiers
+      const appointmentNumber = generateAppointmentNumber();
+      const invoiceNumber = generateInvoiceNumber();
+
+      // 5. Create Appointment
       const appointment = await tx.appointment.create({
         data: {
           appointmentNumber,
@@ -82,14 +183,13 @@ appointmentRoutes.post('/', authenticate, async (req: RequestWithId, res: Respon
         include: {
           patient: true,
           doctor: true,
-          clinic: true,
+          clinic: { include: { city: true } },
           slot: true,
         },
       });
 
-      // 5. Create Pending Invoice
-      const invoiceNumber = `INV-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${String(count + 1).padStart(4, '0')}`;
-      await tx.paymentInvoice.create({
+      // 6. Create Pending Invoice
+      const invoice = await tx.paymentInvoice.create({
         data: {
           appointmentId: appointment.id,
           patientId: effectivePatientId,
@@ -102,7 +202,7 @@ appointmentRoutes.post('/', authenticate, async (req: RequestWithId, res: Respon
         },
       });
 
-      // 6. Create in-app notification for patient
+      // 7. Create in-app notification for patient
       await tx.notification.create({
         data: {
           recipientUserId: appointment.patient.userId,
@@ -113,7 +213,7 @@ appointmentRoutes.post('/', authenticate, async (req: RequestWithId, res: Respon
         },
       });
 
-      // 7. Audit Log
+      // 8. Audit Log
       await tx.auditLog.create({
         data: {
           actorUserId: userId,
@@ -127,7 +227,7 @@ appointmentRoutes.post('/', authenticate, async (req: RequestWithId, res: Respon
         },
       });
 
-      return appointment;
+      return { ...appointment, invoice };
     });
 
     return sendSuccess(res, result, 201);
@@ -147,12 +247,15 @@ appointmentRoutes.get('/my', authenticate, async (req: RequestWithId, res: Respo
     const appointments = await prisma.appointment.findMany({
       where: { patientId },
       include: {
-        clinic: true,
+        clinic: { include: { city: true } },
         doctor: true,
         slot: true,
         consultation: true,
         prescription: {
           include: { items: true },
+        },
+        diagnosticRequests: {
+          include: { report: true },
         },
         medicalReports: true,
         invoice: true,
@@ -171,7 +274,7 @@ appointmentRoutes.post('/:id/cancel', authenticate, async (req: RequestWithId, r
   try {
     const { id } = req.params;
     const { role, patientId, clinicId, userId } = req.user!;
-    const { reason } = req.body;
+    const { reason } = req.body || {};
 
     const appointment = await prisma.appointment.findUnique({
       where: { id },
@@ -182,15 +285,25 @@ appointmentRoutes.post('/:id/cancel', authenticate, async (req: RequestWithId, r
       return sendError(res, 'APPOINTMENT_NOT_FOUND', 'Appointment not found.', 404);
     }
 
+    if (appointment.status === AppointmentStatus.CANCELLED) {
+      return sendError(res, 'ALREADY_CANCELLED', 'This appointment has already been cancelled.', 400);
+    }
+
+    if (appointment.status === AppointmentStatus.COMPLETED || appointment.status === AppointmentStatus.CONSULTATION_STARTED) {
+      return sendError(res, 'CANNOT_CANCEL_ACTIVE', 'Completed or in-progress consultations cannot be cancelled.', 400);
+    }
+
+    if ((role === UserRole.CLINIC_ADMIN || role === UserRole.CLINIC_STAFF) && appointment.clinicId !== clinicId) {
+      return sendError(res, 'FORBIDDEN', 'Cannot cancel appointments belonging to another clinic.', 403);
+    }
+
     // Authorization & 2h Cutoff Verification for Patients
     if (role === UserRole.PATIENT) {
       if (appointment.patientId !== patientId) {
         return sendError(res, 'FORBIDDEN', 'Cannot cancel another patient\'s appointment.', 403);
       }
 
-      // Check slot datetime
-      const slotDateTimeStr = `${appointment.slot.slotDate}T${appointment.slot.startTime}:00`;
-      const slotTime = new Date(slotDateTimeStr).getTime();
+      const slotTime = parseClinicSlotTimestamp(appointment.slot.slotDate, appointment.slot.startTime);
       const now = Date.now();
       const twoHoursMs = 2 * 60 * 60 * 1000;
 

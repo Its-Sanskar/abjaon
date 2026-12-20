@@ -7,11 +7,41 @@ import { RequestWithId } from '../../middlewares/request-logger.js';
 import { UserRole, AppointmentStatus } from '../../../shared/enums.js';
 import { z } from 'zod';
 import { hashPassword } from '../../utils/password.util.js';
+import { authService } from '../auth/auth.service.js';
+import { registerDoctorSchema } from '../auth/auth.schemas.js';
 
 export const clinicOpsRoutes = Router();
 
 // Apply auth + clinic staff/admin check to all operations
 clinicOpsRoutes.use(authenticate, requireRole([UserRole.CLINIC_STAFF, UserRole.CLINIC_ADMIN, UserRole.MASTER_ADMIN]));
+
+function resolveClinicScope(req: RequestWithId): { clinicId?: string; error?: { code: string; message: string; status: number } } {
+  const { clinicId, role } = req.user!;
+  const queryClinicId = typeof req.query.clinicId === 'string' ? req.query.clinicId : undefined;
+
+  if (role !== UserRole.MASTER_ADMIN && queryClinicId && queryClinicId !== clinicId) {
+    return {
+      error: {
+        code: 'CLINIC_SCOPE_MISMATCH',
+        message: 'Access denied. You cannot access operations for another clinic.',
+        status: 403,
+      },
+    };
+  }
+
+  const targetClinicId = role === UserRole.MASTER_ADMIN && queryClinicId ? queryClinicId : clinicId;
+  if (!targetClinicId) {
+    return {
+      error: {
+        code: 'CLINIC_REQUIRED',
+        message: 'Clinic ID is required.',
+        status: 400,
+      },
+    };
+  }
+
+  return { clinicId: targetClinicId };
+}
 
 const walkInPatientSchema = z.object({
   phone: z.string().min(10, 'Phone must be at least 10 digits'),
@@ -59,7 +89,7 @@ clinicOpsRoutes.post('/walk-in', async (req: RequestWithId, res: Response, next:
           userId: newUser.id,
           fullName: validated.fullName,
           age: validated.age || null,
-          gender: validated.gender || null,
+          gender: (validated.gender as any) || null,
           address: validated.address || null,
           emergencyContact: validated.emergencyContact || null,
           cityId: validated.cityId || null,
@@ -89,8 +119,14 @@ clinicOpsRoutes.post('/walk-in', async (req: RequestWithId, res: Response, next:
 // GET /api/v1/clinic-operations/today (Get Today's Appointments & Live Queue)
 clinicOpsRoutes.get('/today', async (req: RequestWithId, res: Response, next: NextFunction) => {
   try {
-    const { clinicId } = req.user!;
-    const requestedClinicId = (req.query.clinicId as string) || clinicId;
+    const { clinicId, role } = req.user!;
+    const requestedClinicId = (role === UserRole.MASTER_ADMIN && req.query.clinicId)
+      ? (req.query.clinicId as string)
+      : clinicId;
+
+    if (role !== UserRole.MASTER_ADMIN && req.query.clinicId && req.query.clinicId !== clinicId) {
+      return sendError(res, 'CLINIC_SCOPE_MISMATCH', 'Access denied. You cannot access operations for another clinic.', 403);
+    }
 
     if (!requestedClinicId) {
       return sendError(res, 'CLINIC_REQUIRED', 'Clinic ID is required.', 400);
@@ -219,6 +255,492 @@ clinicOpsRoutes.post('/check-in', async (req: RequestWithId, res: Response, next
     });
 
     return sendSuccess(res, { appointment: updated, queueToken: nextToken });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// =========================================================================
+// CLINIC DOCTORS MANAGEMENT & SLOT SCHEDULING
+// =========================================================================
+
+// GET /api/v1/clinic-operations/doctors (List doctors associated with this clinic)
+clinicOpsRoutes.get('/doctors', async (req: RequestWithId, res: Response, next: NextFunction) => {
+  try {
+    const scope = resolveClinicScope(req);
+    if (scope.error) {
+      return sendError(res, scope.error.code, scope.error.message, scope.error.status);
+    }
+
+    const todayStr = new Date().toISOString().split('T')[0];
+
+    const associations = await prisma.doctorClinicAssociation.findMany({
+      where: {
+        clinicId: scope.clinicId!,
+        doctor: { deletedAt: null },
+      },
+      include: {
+        doctor: {
+          include: {
+            user: {
+              select: {
+                email: true,
+                phone: true,
+                status: true,
+              },
+            },
+            slots: {
+              where: {
+                clinicId: scope.clinicId!,
+                slotDate: { gte: todayStr },
+                isCancelled: false,
+              },
+              orderBy: [{ slotDate: 'asc' }, { startTime: 'asc' }],
+            },
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const formatted = associations.map((assoc) => ({
+      associationId: assoc.id,
+      associationActive: assoc.isActive,
+      id: assoc.doctor.id,
+      fullName: assoc.doctor.fullName,
+      registrationNumber: assoc.doctor.registrationNumber,
+      medicalCouncil: assoc.doctor.medicalCouncil,
+      qualifications: assoc.doctor.qualifications,
+      specialization: assoc.doctor.specialization,
+      experienceYears: assoc.doctor.experienceYears,
+      consultationFee: assoc.doctor.consultationFee,
+      bio: assoc.doctor.bio,
+      isVerified: assoc.doctor.isVerified,
+      isActive: assoc.doctor.isActive,
+      email: assoc.doctor.user?.email || null,
+      phone: assoc.doctor.user?.phone || null,
+      accountStatus: assoc.doctor.user?.status || 'UNKNOWN',
+      upcomingSlotsCount: assoc.doctor.slots.filter((s) => !s.isBooked).length,
+      upcomingSlots: assoc.doctor.slots.slice(0, 6).map((s) => ({
+        id: s.id,
+        slotDate: s.slotDate,
+        startTime: s.startTime,
+        endTime: s.endTime,
+        isBooked: s.isBooked,
+      })),
+    }));
+
+    return sendSuccess(res, formatted);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// GET /api/v1/clinic-operations/available-doctors (Verified network doctors not yet linked to this clinic)
+clinicOpsRoutes.get('/available-doctors', async (req: RequestWithId, res: Response, next: NextFunction) => {
+  try {
+    const scope = resolveClinicScope(req);
+    if (scope.error) {
+      return sendError(res, scope.error.code, scope.error.message, scope.error.status);
+    }
+
+    const existingAssocs = await prisma.doctorClinicAssociation.findMany({
+      where: { clinicId: scope.clinicId! },
+      select: { doctorId: true },
+    });
+    const linkedIds = existingAssocs.map((a) => a.doctorId);
+
+    const availableDoctors = await prisma.doctor.findMany({
+      where: {
+        isVerified: true,
+        isActive: true,
+        deletedAt: null,
+        id: { notIn: linkedIds.length > 0 ? linkedIds : [''] },
+      },
+      select: {
+        id: true,
+        fullName: true,
+        registrationNumber: true,
+        medicalCouncil: true,
+        qualifications: true,
+        specialization: true,
+        experienceYears: true,
+        consultationFee: true,
+      },
+      orderBy: { fullName: 'asc' },
+    });
+
+    return sendSuccess(res, availableDoctors);
+  } catch (error) {
+    next(error);
+  }
+});
+
+const assignDoctorSchema = z.object({
+  doctorId: z.string().min(1, 'Please select a doctor to assign'),
+});
+
+// POST /api/v1/clinic-operations/doctors/assign (Link an existing verified doctor to this clinic)
+clinicOpsRoutes.post('/doctors/assign', async (req: RequestWithId, res: Response, next: NextFunction) => {
+  try {
+    const scope = resolveClinicScope(req);
+    if (scope.error) {
+      return sendError(res, scope.error.code, scope.error.message, scope.error.status);
+    }
+
+    const validated = assignDoctorSchema.parse(req.body);
+    const doctor = await prisma.doctor.findFirst({
+      where: {
+        id: validated.doctorId,
+        isVerified: true,
+        isActive: true,
+        deletedAt: null,
+      },
+    });
+
+    if (!doctor) {
+      return sendError(
+        res,
+        'DOCTOR_NOT_FOUND',
+        'Verified active doctor not found.',
+        404
+      );
+    }
+
+    const assoc = await prisma.doctorClinicAssociation.upsert({
+      where: {
+        doctorId_clinicId: {
+          doctorId: doctor.id,
+          clinicId: scope.clinicId!,
+        },
+      },
+      update: { isActive: true },
+      create: {
+        doctorId: doctor.id,
+        clinicId: scope.clinicId!,
+        isActive: true,
+      },
+    });
+
+    try {
+      await prisma.auditLog.create({
+        data: {
+          actorUserId: req.user!.userId,
+          actorRole: req.user!.role,
+          ipAddress: req.ip || '127.0.0.1',
+          userAgent: req.headers['user-agent'] || '',
+          resourceType: 'DOCTOR',
+          resourceId: doctor.id,
+          actionType: 'CLINIC_DOCTOR_ASSIGNED',
+          description: `Assigned doctor "${doctor.fullName}" (${doctor.specialization}) to clinic`,
+          metadataJson: {
+            clinicId: scope.clinicId,
+            doctorId: doctor.id,
+          },
+        },
+      });
+    } catch {}
+
+    return sendSuccess(
+      res,
+      {
+        association: assoc,
+        doctor,
+        message: `${doctor.fullName.startsWith('Dr.') ? doctor.fullName : `Dr. ${doctor.fullName}`} assigned to your clinic successfully.`,
+      },
+      201
+    );
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/clinic-operations/doctors (Onboard a new clinic doctor directly; queued for Master Admin verification)
+clinicOpsRoutes.post('/doctors', async (req: RequestWithId, res: Response, next: NextFunction) => {
+  try {
+    const scope = resolveClinicScope(req);
+    if (scope.error) {
+      return sendError(res, scope.error.code, scope.error.message, scope.error.status);
+    }
+
+    const validated = registerDoctorSchema.parse({
+      ...req.body,
+      clinicId: scope.clinicId!,
+    });
+
+    const result = await authService.registerDoctor({
+      ...validated,
+      clinicId: scope.clinicId!,
+    });
+
+    return sendSuccess(res, result, 201);
+  } catch (error) {
+    next(error);
+  }
+});
+
+const toggleDoctorStatusSchema = z.object({
+  isActive: z.boolean(),
+});
+
+// PATCH /api/v1/clinic-operations/doctors/:doctorId/status (Enable/disable doctor at this clinic)
+clinicOpsRoutes.patch('/doctors/:doctorId/status', async (req: RequestWithId, res: Response, next: NextFunction) => {
+  try {
+    const scope = resolveClinicScope(req);
+    if (scope.error) {
+      return sendError(res, scope.error.code, scope.error.message, scope.error.status);
+    }
+
+    const { doctorId } = req.params;
+    const { isActive } = toggleDoctorStatusSchema.parse(req.body);
+
+    const assoc = await prisma.doctorClinicAssociation.findUnique({
+      where: {
+        doctorId_clinicId: {
+          doctorId,
+          clinicId: scope.clinicId!,
+        },
+      },
+      include: { doctor: true },
+    });
+
+    if (!assoc) {
+      return sendError(res, 'ASSOCIATION_NOT_FOUND', 'Doctor is not associated with this clinic.', 404);
+    }
+
+    if (isActive && !assoc.doctor.isVerified) {
+      return sendError(
+        res,
+        'DOCTOR_NOT_VERIFIED',
+        'This doctor is awaiting Master Admin medical license verification before activation.',
+        400
+      );
+    }
+
+    const updated = await prisma.doctorClinicAssociation.update({
+      where: { id: assoc.id },
+      data: { isActive },
+    });
+
+    return sendSuccess(res, {
+      association: updated,
+      message: `Doctor ${isActive ? 'activated' : 'paused'} for this clinic.`,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// DELETE /api/v1/clinic-operations/doctors/:doctorId (Remove doctor association from this clinic)
+clinicOpsRoutes.delete('/doctors/:doctorId', async (req: RequestWithId, res: Response, next: NextFunction) => {
+  try {
+    const scope = resolveClinicScope(req);
+    if (scope.error) {
+      return sendError(res, scope.error.code, scope.error.message, scope.error.status);
+    }
+
+    const { doctorId } = req.params;
+    const assoc = await prisma.doctorClinicAssociation.findUnique({
+      where: {
+        doctorId_clinicId: {
+          doctorId,
+          clinicId: scope.clinicId!,
+        },
+      },
+    });
+
+    if (!assoc) {
+      return sendError(res, 'ASSOCIATION_NOT_FOUND', 'Doctor is not associated with this clinic.', 404);
+    }
+
+    await prisma.doctorClinicAssociation.delete({
+      where: { id: assoc.id },
+    });
+
+    return sendSuccess(res, { message: 'Doctor removed from this clinic.' });
+  } catch (error) {
+    next(error);
+  }
+});
+
+const createSlotSchema = z.object({
+  slotDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Slot date must be YYYY-MM-DD'),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/, 'Start time must be HH:MM'),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/, 'End time must be HH:MM'),
+});
+
+const batchSlotSchema = z.object({
+  startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Start date must be YYYY-MM-DD'),
+  days: z.number().int().min(1).max(14).default(5),
+  startTime: z.string().regex(/^\d{2}:\d{2}$/, 'Start time must be HH:MM'),
+  endTime: z.string().regex(/^\d{2}:\d{2}$/, 'End time must be HH:MM'),
+  slotDurationMinutes: z.number().int().min(10).max(120).default(30),
+});
+
+function toMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number);
+  return h * 60 + m;
+}
+
+function toHHMM(totalMinutes: number): string {
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+
+function addDaysToYMD(ymd: string, daysToAdd: number): string {
+  const [y, m, d] = ymd.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + daysToAdd));
+  return dt.toISOString().split('T')[0];
+}
+
+// POST /api/v1/clinic-operations/doctors/:doctorId/slots (Create single consultation availability slot)
+clinicOpsRoutes.post('/doctors/:doctorId/slots', async (req: RequestWithId, res: Response, next: NextFunction) => {
+  try {
+    const scope = resolveClinicScope(req);
+    if (scope.error) {
+      return sendError(res, scope.error.code, scope.error.message, scope.error.status);
+    }
+
+    const { doctorId } = req.params;
+    const validated = createSlotSchema.parse(req.body);
+
+    if (toMinutes(validated.endTime) <= toMinutes(validated.startTime)) {
+      return sendError(res, 'INVALID_TIME_RANGE', 'End time must be after start time.', 400);
+    }
+
+    const assoc = await prisma.doctorClinicAssociation.findUnique({
+      where: {
+        doctorId_clinicId: {
+          doctorId,
+          clinicId: scope.clinicId!,
+        },
+      },
+      include: { doctor: true },
+    });
+
+    if (!assoc || !assoc.isActive || !assoc.doctor.isVerified || !assoc.doctor.isActive) {
+      return sendError(
+        res,
+        'DOCTOR_UNAVAILABLE',
+        'Doctor must be verified and active at your clinic before scheduling slots.',
+        400
+      );
+    }
+
+    const existing = await prisma.doctorAvailabilitySlot.findFirst({
+      where: {
+        doctorId,
+        clinicId: scope.clinicId!,
+        slotDate: validated.slotDate,
+        startTime: validated.startTime,
+        isCancelled: false,
+      },
+    });
+
+    if (existing) {
+      return sendError(
+        res,
+        'SLOT_ALREADY_EXISTS',
+        `A slot at ${validated.startTime} on ${validated.slotDate} already exists for this doctor.`,
+        409
+      );
+    }
+
+    const slot = await prisma.doctorAvailabilitySlot.create({
+      data: {
+        doctorId,
+        clinicId: scope.clinicId!,
+        slotDate: validated.slotDate,
+        startTime: validated.startTime,
+        endTime: validated.endTime,
+      },
+    });
+
+    return sendSuccess(res, {
+      slot,
+      message: `Slot ${validated.slotDate} (${validated.startTime} - ${validated.endTime}) added.`,
+    }, 201);
+  } catch (error) {
+    next(error);
+  }
+});
+
+// POST /api/v1/clinic-operations/doctors/:doctorId/slots/batch (Generate multi-day consultation schedule)
+clinicOpsRoutes.post('/doctors/:doctorId/slots/batch', async (req: RequestWithId, res: Response, next: NextFunction) => {
+  try {
+    const scope = resolveClinicScope(req);
+    if (scope.error) {
+      return sendError(res, scope.error.code, scope.error.message, scope.error.status);
+    }
+
+    const { doctorId } = req.params;
+    const validated = batchSlotSchema.parse(req.body);
+
+    const startMin = toMinutes(validated.startTime);
+    const endMin = toMinutes(validated.endTime);
+    if (endMin <= startMin) {
+      return sendError(res, 'INVALID_TIME_RANGE', 'End time must be after start time.', 400);
+    }
+
+    const assoc = await prisma.doctorClinicAssociation.findUnique({
+      where: {
+        doctorId_clinicId: {
+          doctorId,
+          clinicId: scope.clinicId!,
+        },
+      },
+      include: { doctor: true },
+    });
+
+    if (!assoc || !assoc.isActive || !assoc.doctor.isVerified || !assoc.doctor.isActive) {
+      return sendError(
+        res,
+        'DOCTOR_UNAVAILABLE',
+        'Doctor must be verified and active at your clinic before scheduling slots.',
+        400
+      );
+    }
+
+    const slotsToCreate: Array<{
+      doctorId: string;
+      clinicId: string;
+      slotDate: string;
+      startTime: string;
+      endTime: string;
+    }> = [];
+
+    for (let dayIdx = 0; dayIdx < validated.days; dayIdx++) {
+      const slotDate = addDaysToYMD(validated.startDate, dayIdx);
+      for (let t = startMin; t + validated.slotDurationMinutes <= endMin; t += validated.slotDurationMinutes) {
+        slotsToCreate.push({
+          doctorId,
+          clinicId: scope.clinicId!,
+          slotDate,
+          startTime: toHHMM(t),
+          endTime: toHHMM(t + validated.slotDurationMinutes),
+        });
+      }
+    }
+
+    if (slotsToCreate.length === 0) {
+      return sendError(res, 'NO_SLOTS_GENERATED', 'Time window is shorter than slot duration.', 400);
+    }
+
+    const result = await prisma.doctorAvailabilitySlot.createMany({
+      data: slotsToCreate,
+      skipDuplicates: true,
+    });
+
+    return sendSuccess(
+      res,
+      {
+        createdCount: result.count,
+        attemptedCount: slotsToCreate.length,
+        message: `Published ${result.count} consultation slot(s) across ${validated.days} day(s).`,
+      },
+      201
+    );
   } catch (error) {
     next(error);
   }

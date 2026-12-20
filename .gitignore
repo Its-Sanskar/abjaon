@@ -3,3 +3,8 @@ dist/
 .env
 *.log
 .DS_Store
+.pgdata/
+uploads/
+prisma/*.db
+prisma/*.db-journal
+Health_Clinic_Network_Screenshots.docx

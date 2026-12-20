@@ -1,5 +1,5 @@
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 
@@ -7,13 +7,87 @@ generator client {
   provider = "prisma-client-js"
 }
 
+// -----------------------------------------------------------------------------
+// PostgreSQL Native Enums (matching DATABASE_DESIGN.md)
+// -----------------------------------------------------------------------------
+
+enum UserRole {
+  PATIENT
+  DOCTOR
+  CLINIC_STAFF
+  CLINIC_ADMIN
+  MASTER_ADMIN
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  PENDING_VERIFICATION
+}
+
+enum GenderType {
+  MALE
+  FEMALE
+  OTHER
+  PREFER_NOT_TO_SAY
+}
+
+enum AppointmentStatus {
+  BOOKED
+  CONFIRMED
+  PATIENT_ARRIVED
+  CHECKED_IN
+  WAITING
+  DOCTOR_CONNECTED
+  CONSULTATION_STARTED
+  CONSULTATION_COMPLETED
+  DIAGNOSTICS_PENDING
+  REPORT_UPLOADED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+enum DiagnosticCategory {
+  PATHOLOGY
+  IMAGING
+  OTHER
+}
+
+enum DiagnosticStatus {
+  REQUESTED
+  SAMPLE_COLLECTED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum DiagnosticUrgency {
+  ROUTINE
+  URGENT
+  STAT
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  PARTIALLY_PAID
+  REFUNDED
+  FAILED
+}
+
+// -----------------------------------------------------------------------------
+// Core Identity & Geographic Models
+// -----------------------------------------------------------------------------
+
 model User {
   id                String       @id @default(uuid())
   email             String?      @unique
   phone             String       @unique
   passwordHash      String
-  role              String       // PATIENT, DOCTOR, CLINIC_STAFF, CLINIC_ADMIN, MASTER_ADMIN
-  status            String       @default("ACTIVE") // ACTIVE, INACTIVE, SUSPENDED, PENDING_VERIFICATION
+  role              UserRole
+  status            UserStatus   @default(ACTIVE)
   isPhoneVerified   Boolean      @default(false)
   isEmailVerified   Boolean      @default(false)
   lastLoginAt       DateTime?
@@ -62,7 +136,8 @@ model Clinic {
   email           String?
   openingTime     String      @default("08:00")
   closingTime     String      @default("20:00")
-  servicesOffered String      @default("[]") // JSON string array
+  photoUrl        String?
+  servicesOffered Json        @default("[]")
   isActive        Boolean     @default(true)
   isVerified      Boolean     @default(true)
   createdAt       DateTime    @default(now())
@@ -78,6 +153,7 @@ model Clinic {
   diagnosticReqs  DiagnosticRequest[]
   medicalReports  MedicalReport[]
   invoices        PaymentInvoice[]
+  reviews         ClinicReview[]
 
   @@index([cityId, isActive])
 }
@@ -106,13 +182,13 @@ model Patient {
   fullName              String
   dateOfBirth           String?
   age                   Int?
-  gender                String?       // MALE, FEMALE, OTHER
+  gender                GenderType?
   address               String?
   emergencyContact      String?
   profilePhotoUrl       String?
   bloodGroup            String?
-  allergies             String        @default("[]") // JSON array string
-  existingConditions    String        @default("[]") // JSON array string
+  allergies             Json          @default("[]")
+  existingConditions    Json          @default("[]")
   emergencyMedicalNotes String?
   createdAt             DateTime      @default(now())
   updatedAt             DateTime      @updatedAt
@@ -125,6 +201,7 @@ model Patient {
   diagnosticRequests    DiagnosticRequest[]
   medicalReports        MedicalReport[]
   invoices              PaymentInvoice[]
+  reviews               ClinicReview[]
 
   @@index([userId])
   @@index([cityId])
@@ -179,9 +256,9 @@ model DoctorAvailabilitySlot {
   doctor      Doctor       @relation(fields: [doctorId], references: [id], onDelete: Cascade)
   clinicId    String
   clinic      Clinic       @relation(fields: [clinicId], references: [id], onDelete: Cascade)
-  slotDate    String       // YYYY-MM-DD
-  startTime   String       // HH:mm
-  endTime     String       // HH:mm
+  slotDate    String
+  startTime   String
+  endTime     String
   isBooked    Boolean      @default(false)
   isCancelled Boolean      @default(false)
   version     Int          @default(1)
@@ -207,7 +284,7 @@ model Appointment {
   slotId                String                 @unique
   slot                  DoctorAvailabilitySlot @relation(fields: [slotId], references: [id])
   reasonForVisit        String
-  status                String                 @default("BOOKED") // BOOKED, CONFIRMED, PATIENT_ARRIVED, CHECKED_IN, WAITING, DOCTOR_CONNECTED, CONSULTATION_STARTED, CONSULTATION_COMPLETED, DIAGNOSTICS_PENDING, REPORT_UPLOADED, COMPLETED, CANCELLED, NO_SHOW
+  status                AppointmentStatus      @default(BOOKED)
   queueNumber           Int?
 
   bookedAt              DateTime               @default(now())
@@ -246,13 +323,13 @@ model Consultation {
   clinic                Clinic              @relation(fields: [clinicId], references: [id])
 
   roomSessionId         String              @unique
-  vitalsJson            String              @default("{}") // { bp, pulse, temperature, spo2, weightKg }
+  vitalsJson            Json                @default("{}")
   chiefComplaint        String
-  symptomsJson          String              @default("[]") // JSON string array
+  symptomsJson          Json                @default("[]")
   clinicalObservations  String?
   doctorNotes           String?
   followUpInstructions  String?
-  followUpDate          String?             // YYYY-MM-DD
+  followUpDate          String?
 
   startedAt             DateTime            @default(now())
   completedAt           DateTime?
@@ -278,7 +355,7 @@ model Diagnosis {
   icd10Code           String?
   diagnosisTitle      String
   clinicalDescription String?
-  severity            String       @default("MODERATE") // MILD, MODERATE, SEVERE, CRITICAL
+  severity            String       @default("MODERATE")
   isChronic           Boolean      @default(false)
   createdAt           DateTime     @default(now())
   updatedAt           DateTime     @updatedAt
@@ -316,7 +393,7 @@ model PrescriptionItem {
   dosage              String
   frequency           String
   duration            String
-  timingRelation      String       @default("AFTER_FOOD") // BEFORE_FOOD, AFTER_FOOD, WITH_FOOD
+  timingRelation      String       @default("AFTER_FOOD")
   specialInstructions String?
   createdAt           DateTime     @default(now())
 
@@ -324,26 +401,26 @@ model PrescriptionItem {
 }
 
 model DiagnosticRequest {
-  id              String         @id @default(uuid())
+  id              String             @id @default(uuid())
   consultationId  String
-  consultation    Consultation   @relation(fields: [consultationId], references: [id])
+  consultation    Consultation       @relation(fields: [consultationId], references: [id])
   appointmentId   String
-  appointment     Appointment    @relation(fields: [appointmentId], references: [id])
+  appointment     Appointment        @relation(fields: [appointmentId], references: [id])
   patientId       String
-  patient         Patient        @relation(fields: [patientId], references: [id])
+  patient         Patient            @relation(fields: [patientId], references: [id])
   doctorId        String
-  doctor          Doctor         @relation(fields: [doctorId], references: [id])
+  doctor          Doctor             @relation(fields: [doctorId], references: [id])
   clinicId        String
-  clinic          Clinic         @relation(fields: [clinicId], references: [id])
+  clinic          Clinic             @relation(fields: [clinicId], references: [id])
 
-  category        String         // PATHOLOGY, IMAGING, OTHER
+  category        DiagnosticCategory
   testName        String
-  urgency         String         @default("ROUTINE") // ROUTINE, URGENT, STAT
+  urgency         DiagnosticUrgency  @default(ROUTINE)
   clinicalNotes   String?
-  status          String         @default("REQUESTED") // REQUESTED, SAMPLE_COLLECTED, IN_PROGRESS, COMPLETED, CANCELLED
+  status          DiagnosticStatus   @default(REQUESTED)
 
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
 
   report          MedicalReport?
 
@@ -385,26 +462,26 @@ model MedicalReport {
 }
 
 model PaymentInvoice {
-  id                  String       @id @default(uuid())
-  appointmentId       String       @unique
-  appointment         Appointment  @relation(fields: [appointmentId], references: [id])
+  id                  String         @id @default(uuid())
+  appointmentId       String         @unique
+  appointment         Appointment    @relation(fields: [appointmentId], references: [id])
   patientId           String
-  patient             Patient      @relation(fields: [patientId], references: [id])
+  patient             Patient        @relation(fields: [patientId], references: [id])
   clinicId            String
-  clinic              Clinic       @relation(fields: [clinicId], references: [id])
-  invoiceNumber       String       @unique
+  clinic              Clinic         @relation(fields: [clinicId], references: [id])
+  invoiceNumber       String         @unique
 
-  consultationFee     Float        @default(0.0)
-  diagnosticCharges   Float        @default(0.0)
-  clinicServiceFee    Float        @default(0.0)
-  totalAmount         Float        @default(0.0)
+  consultationFee     Float          @default(0.0)
+  diagnosticCharges   Float          @default(0.0)
+  clinicServiceFee    Float          @default(0.0)
+  totalAmount         Float          @default(0.0)
 
-  status              String       @default("PENDING") // PENDING, PAID, PARTIALLY_PAID, REFUNDED, FAILED
-  paymentMethod       String?      // CASH, UPI, CARD
+  status              PaymentStatus  @default(PENDING)
+  paymentMethod       String?
   transactionRef      String?
   paidAt              DateTime?
-  createdAt           DateTime     @default(now())
-  updatedAt           DateTime     @updatedAt
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
 }
 
 model Notification {
@@ -433,9 +510,27 @@ model AuditLog {
   resourceId    String
   actionType    String
   description   String
-  metadataJson  String       @default("{}")
+  metadataJson  Json         @default("{}")
   createdAt     DateTime     @default(now())
 
   @@index([resourceType, resourceId])
   @@index([actorUserId, createdAt])
+}
+
+model ClinicReview {
+  id          String   @id @default(uuid())
+  clinicId    String
+  clinic      Clinic   @relation(fields: [clinicId], references: [id], onDelete: Cascade)
+  patientId   String?
+  patient     Patient? @relation(fields: [patientId], references: [id], onDelete: SetNull)
+  authorName  String
+  rating      Int
+  title       String?
+  comment     String
+  visitType   String?
+  isVerified  Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([clinicId, createdAt])
 }

@@ -17,8 +17,13 @@ diagnosticRoutes.get(
   requireRole([UserRole.CLINIC_STAFF, UserRole.CLINIC_ADMIN, UserRole.MASTER_ADMIN]),
   async (req: RequestWithId, res: Response, next: NextFunction) => {
     try {
-      const { clinicId } = req.user!;
-      const requestedClinicId = (req.query.clinicId as string) || clinicId;
+      const { clinicId, role } = req.user!;
+      if (role !== UserRole.MASTER_ADMIN && req.query.clinicId && req.query.clinicId !== clinicId) {
+        return sendError(res, 'FORBIDDEN', 'Access denied: You cannot view diagnostic orders for another clinic.', 403);
+      }
+      const requestedClinicId = (role === UserRole.MASTER_ADMIN && req.query.clinicId)
+        ? (req.query.clinicId as string)
+        : clinicId;
 
       const orders = await prisma.diagnosticRequest.findMany({
         where: {

@@ -61,7 +61,7 @@ export async function requireDoctorPatientRelationship(
     return sendError(res, 'UNAUTHORIZED', 'Authentication required.', 401);
   }
 
-  const { role, doctorId, patientId, userId } = req.user;
+  const { role, doctorId, patientId, userId, clinicId } = req.user;
   const targetPatientId = req.params.patientId || req.body.patientId || (req.query.patientId as string);
 
   if (!targetPatientId) {
@@ -69,6 +69,19 @@ export async function requireDoctorPatientRelationship(
   }
 
   if (role === UserRole.MASTER_ADMIN) {
+    // Explicitly audit master admin PHI access
+    await prisma.auditLog.create({
+      data: {
+        actorUserId: userId,
+        actorRole: role,
+        ipAddress: req.ip || '127.0.0.1',
+        userAgent: req.headers['user-agent'] || '',
+        resourceType: 'PATIENT_RECORD',
+        resourceId: targetPatientId,
+        actionType: 'ADMIN_RECORD_ACCESS',
+        description: `Master Admin accessed patient medical record for patient ${targetPatientId}`,
+      },
+    }).catch(() => {});
     return next();
   }
 
@@ -85,6 +98,27 @@ export async function requireDoctorPatientRelationship(
   }
 
   if (role === UserRole.CLINIC_STAFF || role === UserRole.CLINIC_ADMIN) {
+    if (!clinicId) {
+      return sendError(res, 'FORBIDDEN', 'Clinic profile not associated with this account.', 403);
+    }
+
+    // Tenancy Check: Patient must have an active or past appointment associated with this clinic
+    const hasClinicRelationship = await prisma.appointment.findFirst({
+      where: {
+        clinicId,
+        patientId: targetPatientId,
+      },
+    });
+
+    if (!hasClinicRelationship) {
+      return sendError(
+        res,
+        'FORBIDDEN',
+        'Access denied: You can only access patient records associated with your assigned clinic.',
+        403
+      );
+    }
+
     return next();
   }
 

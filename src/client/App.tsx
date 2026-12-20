@@ -5,12 +5,19 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { DashboardLayout } from './components/layout/DashboardLayout';
 import { LoginPage } from './pages/auth/LoginPage';
 import { RegisterPage } from './pages/auth/RegisterPage';
+import { RegisterClinicPage } from './pages/auth/RegisterClinicPage';
+import { ApplicationStatusPage } from './pages/auth/ApplicationStatusPage';
 import { PatientDashboard } from './pages/patient/PatientDashboard';
 import { ClinicDiscoveryPage } from './pages/patient/ClinicDiscoveryPage';
+import { ClinicDetailPage } from './pages/patient/ClinicDetailPage';
 import { BookAppointmentPage } from './pages/patient/BookAppointmentPage';
+import { PatientAppointmentsPage } from './pages/patient/PatientAppointmentsPage';
 import { MedicalRecordsPage } from './pages/patient/MedicalRecordsPage';
+import { PatientProfilePage } from './pages/patient/PatientProfilePage';
 import { ClinicDashboard } from './pages/clinic/ClinicDashboard';
 import { DoctorDashboard } from './pages/doctor/DoctorDashboard';
+import { DoctorWaitingQueuePage } from './pages/doctor/DoctorWaitingQueuePage';
+import { DoctorCompletedConsultationsPage } from './pages/doctor/DoctorCompletedConsultationsPage';
 import { AdminDashboard } from './pages/admin/AdminDashboard';
 import { DevProgressPage } from './pages/shared/DevProgressPage';
 import { UserRole } from '../shared/enums';
@@ -78,6 +85,8 @@ export const App: React.FC = () => {
             {/* Public Auth Routes */}
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
+            <Route path="/register-clinic" element={<RegisterClinicPage />} />
+            <Route path="/application-status" element={<ApplicationStatusPage />} />
             <Route path="/dev/progress" element={<DevProgressPage />} />
 
             {/* Authenticated Dashboard Routes */}
@@ -108,6 +117,14 @@ export const App: React.FC = () => {
                 }
               />
               <Route
+                path="/patient/clinics/:clinicId"
+                element={
+                  <ProtectedRoute allowedRoles={[UserRole.PATIENT, UserRole.MASTER_ADMIN]}>
+                    <ClinicDetailPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
                 path="/patient/book"
                 element={
                   <ProtectedRoute allowedRoles={[UserRole.PATIENT, UserRole.CLINIC_STAFF, UserRole.CLINIC_ADMIN, UserRole.MASTER_ADMIN]}>
@@ -119,7 +136,7 @@ export const App: React.FC = () => {
                 path="/patient/appointments"
                 element={
                   <ProtectedRoute allowedRoles={[UserRole.PATIENT, UserRole.MASTER_ADMIN]}>
-                    <PatientDashboard />
+                    <PatientAppointmentsPage />
                   </ProtectedRoute>
                 }
               />
@@ -128,6 +145,14 @@ export const App: React.FC = () => {
                 element={
                   <ProtectedRoute allowedRoles={[UserRole.PATIENT, UserRole.MASTER_ADMIN]}>
                     <MedicalRecordsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/patient/profile"
+                element={
+                  <ProtectedRoute allowedRoles={[UserRole.PATIENT, UserRole.MASTER_ADMIN]}>
+                    <PatientProfilePage />
                   </ProtectedRoute>
                 }
               />
@@ -157,6 +182,14 @@ export const App: React.FC = () => {
                   </ProtectedRoute>
                 }
               />
+              <Route
+                path="/clinic/doctors"
+                element={
+                  <ProtectedRoute allowedRoles={[UserRole.CLINIC_STAFF, UserRole.CLINIC_ADMIN, UserRole.MASTER_ADMIN]}>
+                    <ClinicDashboard />
+                  </ProtectedRoute>
+                }
+              />
 
               {/* Doctor Routes */}
               <Route
@@ -171,7 +204,15 @@ export const App: React.FC = () => {
                 path="/doctor/queue"
                 element={
                   <ProtectedRoute allowedRoles={[UserRole.DOCTOR, UserRole.MASTER_ADMIN]}>
-                    <DoctorDashboard />
+                    <DoctorWaitingQueuePage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/doctor/completed"
+                element={
+                  <ProtectedRoute allowedRoles={[UserRole.DOCTOR, UserRole.MASTER_ADMIN]}>
+                    <DoctorCompletedConsultationsPage />
                   </ProtectedRoute>
                 }
               />
@@ -179,6 +220,22 @@ export const App: React.FC = () => {
               {/* Master Admin Routes */}
               <Route
                 path="/admin/dashboard"
+                element={
+                  <ProtectedRoute allowedRoles={[UserRole.MASTER_ADMIN]}>
+                    <AdminDashboard />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/admin/clinic-activity"
+                element={
+                  <ProtectedRoute allowedRoles={[UserRole.MASTER_ADMIN]}>
+                    <AdminDashboard />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/admin/pending-approvals"
                 element={
                   <ProtectedRoute allowedRoles={[UserRole.MASTER_ADMIN]}>
                     <AdminDashboard />

@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import api from '../../services/api';
-import { FileText, Download, Activity, Calendar, Stethoscope, Pill, CheckCircle, ExternalLink } from 'lucide-react';
+import { FileText, Download, Pill, AlertCircle, X, ArrowRight } from 'lucide-react';
 
 export const MedicalRecordsPage: React.FC = () => {
   const { user } = useAuth();
   const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
 
   const { data: timelineData, isLoading } = useQuery({
     queryKey: ['patient-timeline', user?.patientId],
@@ -20,23 +22,26 @@ export const MedicalRecordsPage: React.FC = () => {
 
   const timeline: any[] = timelineData || [];
 
-  const handleDownloadReport = async (reportId: string, fileName: string) => {
+  const handleDownloadReport = async (reportId: string, _fileName: string) => {
     try {
+      setDownloadError(null);
       setDownloadingReportId(reportId);
       const res: any = await api.get(`/diagnostics/reports/${reportId}/download`);
       if (res?.data?.signedDownloadUrl) {
         // Open download link in new tab or trigger download
-        window.open(res.data.signedDownloadUrl, '_blank');
+        window.open(res.data.signedDownloadUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        setDownloadError('Report download URL could not be generated. Please try again.');
       }
     } catch (e: any) {
-      alert(e.message || 'Failed to generate download URL');
+      setDownloadError(e.message || 'Failed to generate download URL');
     } finally {
       setDownloadingReportId(null);
     }
   };
 
   return (
-    <div className="space-y-6">
+    <div className="max-w-6xl mx-auto space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Longitudinal Medical History Timeline</h1>
         <p className="text-sm text-slate-500 mt-1">
@@ -44,26 +49,62 @@ export const MedicalRecordsPage: React.FC = () => {
         </p>
       </div>
 
+      {downloadError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-3">
+          <div className="flex items-center space-x-2">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <span>{downloadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setDownloadError(null)}
+            aria-label="Dismiss error"
+            className="p-1 rounded hover:bg-rose-100 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {isLoading ? (
-        <div className="p-8 text-center text-slate-400">Loading clinical history...</div>
+        <div className="space-y-4">
+          {[1, 2].map((n) => (
+            <div key={n} className="bg-white rounded-2xl p-6 border border-slate-200 animate-pulse space-y-4">
+              <div className="h-4 w-48 bg-slate-200 rounded" />
+              <div className="h-16 bg-slate-100 rounded-xl" />
+              <div className="h-10 bg-slate-100 rounded-xl w-2/3" />
+            </div>
+          ))}
+        </div>
       ) : timeline.length === 0 ? (
-        <div className="p-8 text-center bg-white rounded-2xl border border-slate-200 text-slate-500">
-          No medical consultation history found yet.
+        <div className="p-10 text-center bg-white rounded-2xl border border-slate-200 text-slate-500 space-y-3">
+          <FileText className="w-10 h-10 text-slate-300 mx-auto" />
+          <div className="text-sm font-bold text-slate-800">No medical consultation history yet</div>
+          <p className="text-xs text-slate-500 max-w-md mx-auto">
+            Completed clinic visits, e-prescriptions, and verified diagnostic lab reports will automatically appear here.
+          </p>
+          <Link
+            to="/patient/clinics"
+            className="inline-flex items-center space-x-2 px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold shadow-sm"
+          >
+            <span>Explore Partner Clinics</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
         </div>
       ) : (
-        <div className="relative border-l-2 border-teal-200 ml-4 pl-6 space-y-8">
+        <div className="relative border-l-2 border-teal-200 ml-2.5 sm:ml-4 pl-5 sm:pl-6 space-y-8">
           {timeline.map((event) => (
             <div key={event.id} className="relative">
               {/* Timeline Marker */}
-              <div className="absolute -left-[33px] top-1.5 w-4 h-4 rounded-full bg-teal-500 border-4 border-white shadow-sm" />
+              <div className="absolute -left-[29px] sm:-left-[33px] top-1.5 w-4 h-4 rounded-full bg-teal-500 border-4 border-white shadow-sm" />
 
-              <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-card space-y-4">
+              <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-card space-y-4">
                 {/* Header: Date & Clinic */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between border-b border-slate-100 pb-3 gap-2">
-                  <div className="flex items-center space-x-2">
-                    <span className="text-sm font-bold text-slate-900">{event.date}</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-bold text-slate-900 tabular-nums">{event.date}</span>
                     <span className="text-xs text-slate-400">•</span>
-                    <span className="text-xs font-semibold text-teal-700 bg-teal-50 px-2.5 py-0.5 rounded-md">
+                    <span className="text-xs font-semibold text-teal-700 bg-teal-50 px-2.5 py-0.5 rounded-md font-mono">
                       {event.appointmentNumber}
                     </span>
                   </div>
@@ -138,17 +179,19 @@ export const MedicalRecordsPage: React.FC = () => {
                       {event.prescription.items.map((item: any, idx: number) => (
                         <div
                           key={idx}
-                          className="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl text-xs border border-slate-100"
+                          className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 p-2.5 bg-slate-50 rounded-xl text-xs border border-slate-100"
                         >
-                          <div>
+                          <div className="min-w-0">
                             <span className="font-bold text-slate-900">{item.medicineName}</span>
-                            <span className="text-slate-500 ml-2">({item.dosage})</span>
+                            {item.dosage && <span className="text-slate-500 ml-2">({item.dosage})</span>}
                             <div className="text-[11px] text-slate-500 mt-0.5">
-                              {item.frequency} • {item.duration} • {item.timingRelation.replace('_', ' ')}
+                              {[item.frequency, item.duration, item.timingRelation?.replace(/_/g, ' ')]
+                                .filter(Boolean)
+                                .join(' • ')}
                             </div>
                           </div>
                           {item.specialInstructions && (
-                            <span className="text-[11px] text-teal-700 font-medium italic">
+                            <span className="text-[11px] text-teal-700 font-medium italic sm:text-right flex-shrink-0">
                               {item.specialInstructions}
                             </span>
                           )}
@@ -170,16 +213,17 @@ export const MedicalRecordsPage: React.FC = () => {
                       {event.reports.map((rep: any) => (
                         <div
                           key={rep.id}
-                          className="p-3 bg-blue-50/60 rounded-xl border border-blue-100 flex items-center justify-between"
+                          className="p-3 bg-blue-50/60 rounded-xl border border-blue-100 flex items-center justify-between gap-3"
                         >
-                          <div>
-                            <div className="font-bold text-slate-900 text-xs">{rep.testName}</div>
+                          <div className="min-w-0">
+                            <div className="font-bold text-slate-900 text-xs truncate">{rep.testName}</div>
                             <div className="text-[11px] text-slate-500 mt-0.5">Verified on: {rep.reportDate}</div>
                           </div>
                           <button
+                            type="button"
                             onClick={() => handleDownloadReport(rep.id, rep.fileName)}
                             disabled={downloadingReportId === rep.id}
-                            className="inline-flex items-center space-x-1 px-3 py-1.5 bg-white hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-semibold border border-blue-200 transition-colors"
+                            className="inline-flex items-center space-x-1 px-3 py-1.5 bg-white hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-semibold border border-blue-200 transition-colors cursor-pointer disabled:opacity-50 flex-shrink-0"
                           >
                             <Download className="w-3.5 h-3.5" />
                             <span>{downloadingReportId === rep.id ? 'Signing...' : 'View'}</span>

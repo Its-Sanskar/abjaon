@@ -3,6 +3,11 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
   body {
     @apply font-sans bg-slate-50 text-slate-800;
   }
@@ -10,6 +15,30 @@
   h1, h2, h3, h4, h5, h6 {
     @apply tracking-tight font-semibold text-slate-900;
   }
+}
+
+/* Sleek SaaS Scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.55) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.5);
+  border-radius: 9999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background-color: rgba(100, 116, 139, 0.75);
 }
 
 /* Custom Healthcare UI Utilities */
@@ -25,4 +54,10 @@
 
 .clinical-badge {
   @apply inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold tracking-wide;
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+  }
 }

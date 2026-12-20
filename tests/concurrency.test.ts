@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/server/app';
 import prisma from '../src/server/config/prisma';
+import { generateAppointmentNumber, generateInvoiceNumber } from '../src/server/modules/appointments/appointment-number.util';
 
 const app = createApp();
 
@@ -77,5 +78,27 @@ describe('Appointment Concurrency & Pessimistic Locking Test', { timeout: 20000 
       where: { slotId: targetSlotId },
     });
     expect(appointmentsInDb.length).toBe(1);
+    expect(appointmentsInDb[0].appointmentNumber).toMatch(/^APT-\d{6}-[A-Z0-9]+$/);
+  });
+
+  it('APPOINTMENT IDENTIFIER UNIQUENESS: Rapid generation produces 100% collision-free human-readable codes', () => {
+    const generatedAptNumbers = new Set<string>();
+    const generatedInvNumbers = new Set<string>();
+    const sampleSize = 100;
+
+    for (let i = 0; i < sampleSize; i++) {
+      const aptNo = generateAppointmentNumber();
+      const invNo = generateInvoiceNumber();
+
+      expect(aptNo).toMatch(/^APT-\d{6}-[A-Z0-9]+$/);
+      expect(invNo).toMatch(/^INV-\d{6}-[A-Z0-9]+$/);
+
+      generatedAptNumbers.add(aptNo);
+      generatedInvNumbers.add(invNo);
+    }
+
+    expect(generatedAptNumbers.size).toBe(sampleSize);
+    expect(generatedInvNumbers.size).toBe(sampleSize);
   });
 });
+

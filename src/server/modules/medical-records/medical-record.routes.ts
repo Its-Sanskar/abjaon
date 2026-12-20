@@ -37,14 +37,18 @@ medicalRecordRoutes.get(
 
       const timeline = consultations.map((c) => {
         let vitals = {};
-        try {
-          vitals = JSON.parse(c.vitalsJson);
-        } catch (e) {}
+        if (c.vitalsJson && typeof c.vitalsJson === 'object') {
+          vitals = c.vitalsJson;
+        } else if (typeof c.vitalsJson === 'string') {
+          try { vitals = JSON.parse(c.vitalsJson); } catch (e) {}
+        }
 
         let symptoms: string[] = [];
-        try {
-          symptoms = JSON.parse(c.symptomsJson);
-        } catch (e) {}
+        if (Array.isArray(c.symptomsJson)) {
+          symptoms = c.symptomsJson as string[];
+        } else if (typeof c.symptomsJson === 'string') {
+          try { symptoms = JSON.parse(c.symptomsJson); } catch (e) {}
+        }
 
         return {
           id: c.id,
