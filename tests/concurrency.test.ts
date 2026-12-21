@@ -30,8 +30,14 @@ describe('Appointment Concurrency & Pessimistic Locking Test', { timeout: 20000 
 
     // 2. Discover target clinic and an available unbooked slot
     const clinicsRes = await request(app).get('/api/v1/clinics');
-    clinicId = clinicsRes.body.data[0].id;
-    doctorId = clinicsRes.body.data[0].doctors[0].id;
+    const targetClinic =
+      clinicsRes.body.data.find((c: any) => c.upcomingSlotsCount > 0) ||
+      clinicsRes.body.data[0];
+    clinicId = targetClinic.id;
+    const targetDoctor =
+      targetClinic.doctors.find((d: any) => (d.upcomingSlotsCount || 0) > 0) ||
+      targetClinic.doctors[0];
+    doctorId = targetDoctor.id;
 
     // Find an unbooked slot
     const slotsRes = await request(app)

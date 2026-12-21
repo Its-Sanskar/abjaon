@@ -5,6 +5,7 @@ import { authenticate } from '../../middlewares/auth.middleware.js';
 import { requireDoctorPatientRelationship } from '../../middlewares/authz.middleware.js';
 import { RequestWithId } from '../../middlewares/request-logger.js';
 import { UserRole } from '../../../shared/enums.js';
+import { SAFE_MEDICAL_REPORT_SELECT } from '../../services/report-storage.service.js';
 
 export const medicalRecordRoutes = Router();
 
@@ -29,7 +30,7 @@ medicalRecordRoutes.get(
             include: { items: true },
           },
           diagnosticRequests: {
-            include: { report: true },
+            include: { report: { select: SAFE_MEDICAL_REPORT_SELECT } },
           },
         },
         orderBy: { startedAt: 'desc' },

@@ -445,9 +445,13 @@ model MedicalReport {
   testType            String
   originalFileName    String
   storageKey          String            @unique
+  storageProvider     String            @default("postgres")
+  cloudinaryPublicId  String?
+  cloudinaryResourceType String?
   fileMimeType        String
   fileSizeBytes       Int
   fileChecksumSha256  String
+  fileData            Bytes?
   technicianNotes     String?
   uploadedByUserId    String
   uploadedByUser      User              @relation("UploadedReports", fields: [uploadedByUserId], references: [id])

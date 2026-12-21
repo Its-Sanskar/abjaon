@@ -27,11 +27,13 @@ import {
   Search,
   Building2,
   Video,
+  FileText,
+  Download,
 } from 'lucide-react';
 import { AppointmentStatus } from '../../../shared/enums';
 
 type ClinicView = 'OVERVIEW' | 'QUEUE' | 'DIAGNOSTICS' | 'DOCTORS';
-type QueueFilter = 'ALL' | 'BOOKED' | 'WAITING' | 'IN_CONSULT' | 'COMPLETED';
+type QueueFilter = 'ALL' | 'TODAY' | 'UPCOMING' | 'BOOKED' | 'WAITING' | 'IN_CONSULT' | 'COMPLETED';
 type DoctorFilter = 'ALL' | 'VERIFIED' | 'PENDING';
 
 export const ClinicDashboard: React.FC = () => {
@@ -69,6 +71,9 @@ export const ClinicDashboard: React.FC = () => {
     null
   );
   const [doctorModalError, setDoctorModalError] = useState<string | null>(null);
+  const [reportFile, setReportFile] = useState<File | null>(null);
+  const [uploadModalError, setUploadModalError] = useState<string | null>(null);
+  const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
 
   // Form states
   const [walkInForm, setWalkInForm] = useState({
@@ -192,6 +197,9 @@ export const ClinicDashboard: React.FC = () => {
 
   const appointments: any[] = todayData?.appointments || [];
   const summary = todayData?.summary || {};
+  const todayStr: string = summary.todayStr || new Date().toLocaleDateString('en-CA');
+  const todayBookingsCount = appointments.filter((a) => a.slot?.slotDate === todayStr).length;
+  const upcomingBookingsCount = appointments.filter((a) => a.slot && a.slot.slotDate > todayStr).length;
   const diagnosticOrders: any[] = diagnosticOrdersData || [];
   const pendingDiagnostics = diagnosticOrders.filter(
     (o) => o.status === 'REQUESTED' || o.status === 'SAMPLE_COLLECTED'
@@ -214,6 +222,10 @@ export const ClinicDashboard: React.FC = () => {
     const matchesFilter =
       queueFilter === 'ALL'
         ? true
+        : queueFilter === 'TODAY'
+        ? apt.slot?.slotDate === todayStr
+        : queueFilter === 'UPCOMING'
+        ? Boolean(apt.slot?.slotDate && apt.slot.slotDate > todayStr)
         : queueFilter === 'BOOKED'
         ? apt.status === AppointmentStatus.BOOKED
         : queueFilter === 'WAITING'
@@ -298,23 +310,67 @@ export const ClinicDashboard: React.FC = () => {
   });
 
   const uploadReportMutation = useMutation({
-    mutationFn: async (payload: any) => {
-      const res: any = await api.post('/diagnostics/upload-report', payload);
+    mutationFn: async (payload: {
+      diagnosticRequestId: string;
+      testName: string;
+      testType: string;
+      fileName: string;
+      technicianNotes: string;
+      file: File;
+    }) => {
+      const formData = new FormData();
+      formData.append('diagnosticRequestId', payload.diagnosticRequestId);
+      formData.append('testName', payload.testName);
+      formData.append('testType', payload.testType);
+      if (payload.fileName) {
+        formData.append('fileName', payload.fileName);
+      }
+      if (payload.technicianNotes) {
+        formData.append('technicianNotes', payload.technicianNotes);
+      }
+      formData.append('file', payload.file);
+
+      const res: any = await api.post('/diagnostics/upload-report', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
       return res?.data;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       setFeedback({
         type: 'success',
-        message: 'Diagnostic report uploaded successfully! Notified patient and doctor.',
+        message: `Diagnostic report "${data?.originalFileName || 'Report'}" uploaded securely (${
+          data?.storageProvider === 'cloudinary' ? 'Cloudinary Private' : 'Encrypted Storage'
+        })! Notified patient and doctor.`,
       });
       setUploadReportData(null);
+      setReportFile(null);
+      setUploadModalError(null);
       queryClient.invalidateQueries({ queryKey: ['clinic-today-ops'] });
       queryClient.invalidateQueries({ queryKey: ['clinic-diagnostic-orders'] });
     },
     onError: (err: any) => {
-      setFeedback({ type: 'error', message: err?.message || 'Failed to upload diagnostic report.' });
+      setUploadModalError(err?.message || 'Failed to upload diagnostic report.');
     },
   });
+
+  const handleViewClinicReport = async (reportId: string) => {
+    try {
+      setDownloadingReportId(reportId);
+      const res: any = await api.get(`/diagnostics/reports/${reportId}/download`);
+      if (res?.data?.signedDownloadUrl) {
+        window.open(res.data.signedDownloadUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        setFeedback({ type: 'error', message: 'Report signed download URL unavailable.' });
+      }
+    } catch (err: any) {
+      setFeedback({
+        type: 'error',
+        message: err?.message || 'Unable to download this diagnostic report.',
+      });
+    } finally {
+      setDownloadingReportId(null);
+    }
+  };
 
   const assignDoctorMutation = useMutation({
     mutationFn: async (doctorId: string) => {
@@ -497,8 +553,21 @@ export const ClinicDashboard: React.FC = () => {
                 <div className="font-semibold text-slate-900 truncate">{apt.doctor?.fullName}</div>
                 <div className="text-[11px] text-slate-500">{apt.doctor?.specialization}</div>
               </div>
-              <div className="text-[11px] font-semibold text-slate-700 tabular-nums whitespace-nowrap">
-                {apt.slot?.startTime} - {apt.slot?.endTime}
+              <div className="text-right text-[11px] font-semibold text-slate-700 tabular-nums whitespace-nowrap">
+                <div className="flex items-center justify-end gap-1.5">
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                      apt.slot?.slotDate === todayStr
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-indigo-100 text-indigo-700'
+                    }`}
+                  >
+                    {apt.slot?.slotDate === todayStr ? 'Today' : apt.slot?.slotDate || 'Upcoming'}
+                  </span>
+                </div>
+                <div className="mt-0.5">
+                  {apt.slot?.startTime} - {apt.slot?.endTime}
+                </div>
               </div>
             </div>
 
@@ -576,7 +645,20 @@ export const ClinicDashboard: React.FC = () => {
                 <div className="text-[11px] text-slate-500">{apt.doctor?.specialization}</div>
               </td>
               <td className="p-3.5 font-medium whitespace-nowrap tabular-nums">
-                {apt.slot?.startTime} - {apt.slot?.endTime}
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                      apt.slot?.slotDate === todayStr
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-indigo-100 text-indigo-700'
+                    }`}
+                  >
+                    {apt.slot?.slotDate === todayStr ? 'Today' : apt.slot?.slotDate || 'Upcoming'}
+                  </span>
+                  <span>
+                    {apt.slot?.startTime} - {apt.slot?.endTime}
+                  </span>
+                </div>
               </td>
               <td className="p-3.5 whitespace-nowrap">
                 <span
@@ -777,14 +859,14 @@ export const ClinicDashboard: React.FC = () => {
               className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm hover:border-teal-300 transition-all group"
             >
               <div className="flex items-center justify-between text-xs text-slate-500 font-medium">
-                <span>Today's Total Bookings</span>
+                <span>Today &amp; Upcoming Bookings</span>
                 <ArrowRight className="w-3.5 h-3.5 text-slate-300 group-hover:text-teal-600 transition-colors" />
               </div>
               <div className="text-2xl font-extrabold text-slate-900 mt-1">
-                {summary.totalToday || 0}
+                {appointments.length}
               </div>
               <div className="text-[11px] text-slate-400 mt-0.5">
-                {summary.completed || 0} completed today
+                {summary.totalToday || 0} today • {summary.totalUpcoming || 0} upcoming dates
               </div>
             </Link>
 
@@ -844,7 +926,7 @@ export const ClinicDashboard: React.FC = () => {
               <div className="p-5 border-b border-slate-100 flex items-center justify-between">
                 <div className="flex items-center space-x-2">
                   <Users className="w-5 h-5 text-teal-600" />
-                  <h2 className="font-bold text-slate-900 text-base">Today's Patient Queue Snapshot</h2>
+                  <h2 className="font-bold text-slate-900 text-base">Active &amp; Upcoming Patient Queue</h2>
                 </div>
                 <Link
                   to="/clinic/queue"
@@ -862,7 +944,7 @@ export const ClinicDashboard: React.FC = () => {
               ) : appointments.length === 0 ? (
                 <div className="p-10 text-center text-xs text-slate-500 space-y-2">
                   <Building2 className="w-8 h-8 text-slate-300 mx-auto" />
-                  <p className="font-semibold text-slate-700">No appointments scheduled for today</p>
+                  <p className="font-semibold text-slate-700">No active or upcoming appointments scheduled</p>
                   <p>
                     Register a walk-in patient or add doctor consultation slots so patients can book your clinic.
                   </p>
@@ -968,8 +1050,11 @@ export const ClinicDashboard: React.FC = () => {
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
-              <div className="text-xs text-slate-500 font-medium">Today's Total Bookings</div>
-              <div className="text-2xl font-extrabold text-slate-900 mt-1">{summary.totalToday || 0}</div>
+              <div className="text-xs text-slate-500 font-medium">Today &amp; Upcoming Bookings</div>
+              <div className="text-2xl font-extrabold text-slate-900 mt-1">{appointments.length}</div>
+              <div className="text-[11px] text-slate-400 mt-0.5">
+                {summary.totalToday || 0} today • {summary.totalUpcoming || 0} future dates
+              </div>
             </div>
             <div className="bg-white p-4 rounded-2xl border border-amber-200 shadow-sm">
               <div className="text-xs text-amber-700 font-medium">In Live Waiting Queue</div>
@@ -990,7 +1075,9 @@ export const ClinicDashboard: React.FC = () => {
               <div className="flex flex-wrap items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
                 {(
                   [
-                    ['ALL', 'All'],
+                    ['ALL', `All (${appointments.length})`],
+                    ['TODAY', `Today (${todayBookingsCount})`],
+                    ['UPCOMING', `Upcoming Dates (${upcomingBookingsCount})`],
                     ['BOOKED', 'Booked'],
                     ['WAITING', 'Waiting'],
                     ['IN_CONSULT', 'In Consult'],
@@ -1107,10 +1194,12 @@ export const ClinicDashboard: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setUploadReportData(order);
+                        setReportFile(null);
+                        setUploadModalError(null);
                         setReportForm({
                           testName: order.testName,
                           testType: order.category,
-                          fileName: `${order.testName.replace(/[^a-zA-Z0-9]/g, '_')}_Report.pdf`,
+                          fileName: `${order.testName.replace(/[^a-zA-Z0-9]/g, '_')}_Report`,
                           technicianNotes: '',
                         });
                       }}
@@ -1144,19 +1233,35 @@ export const ClinicDashboard: React.FC = () => {
                     key={order.id}
                     className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <div className="font-semibold text-slate-900">{order.testName}</div>
                       <div className="text-slate-500">
                         Patient: {order.patient?.fullName} • Doctor: {order.doctor?.fullName}
                       </div>
                     </div>
-                    <div className="flex items-center space-x-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-[11px] bg-slate-100 px-2 py-0.5 rounded text-slate-700">
-                        {order.report?.fileName || 'Report Uploaded'}
+                        {order.report?.originalFileName || order.report?.fileName || 'Report Uploaded'}
                       </span>
+                      {order.report?.fileSizeBytes ? (
+                        <span className="text-[10px] text-slate-500 tabular-nums">
+                          {(order.report.fileSizeBytes / 1024).toFixed(0)} KB
+                        </span>
+                      ) : null}
                       <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold text-[11px]">
                         Published
                       </span>
+                      {order.report?.id && (
+                        <button
+                          type="button"
+                          onClick={() => handleViewClinicReport(order.report.id)}
+                          disabled={downloadingReportId === order.report.id}
+                          className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-semibold cursor-pointer disabled:opacity-50"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>{downloadingReportId === order.report.id ? 'Signing...' : 'View'}</span>
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -1615,32 +1720,101 @@ export const ClinicDashboard: React.FC = () => {
       {/* Modal 3: Report Upload */}
       {uploadReportData && (
         <div
-          onClick={() => setUploadReportData(null)}
+          onClick={() => {
+            if (!uploadReportMutation.isPending) setUploadReportData(null);
+          }}
           className="fixed inset-0 z-50 !m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4"
           >
-            <h3 className="text-lg font-bold text-slate-900">Upload Diagnostic Report</h3>
-            <p className="text-xs text-slate-500">
-              Uploading verified report for{' '}
-              <span className="font-semibold text-slate-800">
-                {uploadReportData.patient?.fullName}
-              </span>{' '}
-              ({uploadReportData.testName})
-            </p>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Upload Diagnostic Report</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Uploading verified file for{' '}
+                  <span className="font-semibold text-slate-800">
+                    {uploadReportData.patient?.fullName}
+                  </span>{' '}
+                  ({uploadReportData.testName})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setUploadReportData(null)}
+                disabled={uploadReportMutation.isPending}
+                aria-label="Close report upload modal"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {uploadModalError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-semibold flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+                <span>{uploadModalError}</span>
+              </div>
+            )}
 
             <div className="space-y-3">
               <div>
+                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1.5">
+                  Report Document (PDF, JPG, PNG, WebP • Max 15 MB) <span className="text-rose-500">*</span>
+                </label>
+                <label className="flex flex-col items-center justify-center p-4 rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 hover:border-teal-500 hover:bg-teal-50/30 transition-colors cursor-pointer text-center">
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf,image/png,image/jpeg,image/webp"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0] || null;
+                      setUploadModalError(null);
+                      if (file && file.size > 15 * 1024 * 1024) {
+                        setReportFile(null);
+                        setUploadModalError('Selected file exceeds 15 MB maximum limit.');
+                        return;
+                      }
+                      setReportFile(file);
+                      if (file) {
+                        setReportForm((prev) => ({ ...prev, fileName: file.name }));
+                      }
+                    }}
+                    className="hidden"
+                  />
+                  {reportFile ? (
+                    <div className="space-y-1">
+                      <div className="inline-flex items-center space-x-1.5 text-xs font-bold text-teal-700">
+                        <FileText className="w-4 h-4 flex-shrink-0" />
+                        <span className="break-all">{reportFile.name}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        {(reportFile.size / 1024).toFixed(1)} KB • Click to choose another file
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <Upload className="w-5 h-5 text-blue-600 mx-auto" />
+                      <div className="text-xs font-semibold text-slate-700">
+                        Click to select PDF lab report or X-Ray image
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        Verified by server magic-byte security check
+                      </div>
+                    </div>
+                  )}
+                </label>
+              </div>
+
+              <div>
                 <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-                  File Name
+                  Display File Name
                 </label>
                 <input
                   type="text"
                   value={reportForm.fileName}
                   onChange={(e) => setReportForm({ ...reportForm, fileName: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
                 />
               </div>
 
@@ -1653,32 +1827,40 @@ export const ClinicDashboard: React.FC = () => {
                   value={reportForm.technicianNotes}
                   onChange={(e) => setReportForm({ ...reportForm, technicianNotes: e.target.value })}
                   placeholder="e.g. Scanned images show clear lung fields, no fracture."
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
                 />
               </div>
             </div>
 
             <div className="flex justify-end space-x-2 pt-2 border-t border-slate-100">
               <button
+                type="button"
                 onClick={() => setUploadReportData(null)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700"
+                disabled={uploadReportMutation.isPending}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700 cursor-pointer disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
-                onClick={() =>
+                type="button"
+                onClick={() => {
+                  if (!reportFile) {
+                    setUploadModalError('Please select a PDF or image file before publishing.');
+                    return;
+                  }
                   uploadReportMutation.mutate({
                     diagnosticRequestId: uploadReportData.id,
                     testName: reportForm.testName,
                     testType: reportForm.testType,
                     fileName: reportForm.fileName,
                     technicianNotes: reportForm.technicianNotes,
-                  })
-                }
-                disabled={uploadReportMutation.isPending}
-                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold shadow-sm"
+                    file: reportFile,
+                  });
+                }}
+                disabled={uploadReportMutation.isPending || !reportFile}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-50"
               >
-                {uploadReportMutation.isPending ? 'Uploading...' : 'Save & Publish Report'}
+                {uploadReportMutation.isPending ? 'Uploading Securely...' : 'Save & Publish Report'}
               </button>
             </div>
           </div>

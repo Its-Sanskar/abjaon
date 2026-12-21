@@ -33,10 +33,18 @@ describe('Master 11-Step Clinical Journey Test', () => {
       .send({ identifier: 'staff.chhindwara@health.local', password: 'DevPass123!' });
     staffChhindwaraToken = resStaff.body.data.accessToken;
 
-    // 2. Discover Clinic & Unbooked Slot
+    // 2. Discover Chhindwara Clinic & Unbooked Slot for Dr. Amit
     const clinicsRes = await request(app).get('/api/v1/clinics');
-    clinicId = clinicsRes.body.data[0].id;
-    doctorId = clinicsRes.body.data[0].doctors[0].id;
+    const targetClinic =
+      clinicsRes.body.data.find((c: any) => c.clinicCode === 'CHN-01' && c.upcomingSlotsCount > 0) ||
+      clinicsRes.body.data.find((c: any) => c.upcomingSlotsCount > 0) ||
+      clinicsRes.body.data[0];
+    clinicId = targetClinic.id;
+    const targetDoctor =
+      targetClinic.doctors.find((d: any) => (d.upcomingSlotsCount || 0) > 0 && d.fullName.includes('Amit')) ||
+      targetClinic.doctors.find((d: any) => (d.upcomingSlotsCount || 0) > 0) ||
+      targetClinic.doctors[0];
+    doctorId = targetDoctor.id;
 
     const slotsRes = await request(app)
       .get(`/api/v1/clinics/${clinicId}/slots`)
@@ -140,24 +148,49 @@ describe('Master 11-Step Clinical Journey Test', () => {
     diagnosticRequestId = diagReq!.id;
   });
 
-  it('Step 5: Clinic conducts test and uploads report (Status: COMPLETED)', async () => {
+  let uploadedReportId: string;
+  let uploadedStorageProvider: string;
+
+  it('Step 5: Clinic rejects spoofed file and uploads real PDF report (Status: COMPLETED)', async () => {
+    const spoofedRes = await request(app)
+      .post('/api/v1/diagnostics/upload-report')
+      .set('Authorization', `Bearer ${staffChhindwaraToken}`)
+      .field('diagnosticRequestId', diagnosticRequestId)
+      .field('testName', 'Chest X-Ray (PA View)')
+      .field('testType', 'IMAGING')
+      .attach('file', Buffer.from('MZ-not-a-valid-medical-file'), {
+        filename: 'spoofed.pdf',
+        contentType: 'application/pdf',
+      });
+
+    expect(spoofedRes.status).toBe(400);
+    expect(spoofedRes.body.error?.code).toBe('INVALID_FILE_FORMAT');
+
+    const pdfPayload = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF');
     const res = await request(app)
       .post('/api/v1/diagnostics/upload-report')
       .set('Authorization', `Bearer ${staffChhindwaraToken}`)
-      .send({
-        diagnosticRequestId,
-        testName: 'Chest X-Ray (PA View)',
-        testType: 'IMAGING',
-        fileName: 'Priya_Chest_XRay.pdf',
-        technicianNotes: 'Infiltrate confirmed in right lower zone.',
+      .field('diagnosticRequestId', diagnosticRequestId)
+      .field('testName', 'Chest X-Ray (PA View)')
+      .field('testType', 'IMAGING')
+      .field('technicianNotes', 'Infiltrate confirmed in right lower zone.')
+      .attach('file', pdfPayload, {
+        filename: 'Priya_Chest_XRay.pdf',
+        contentType: 'application/pdf',
       });
 
     expect(res.status).toBe(201);
     expect(res.body.success).toBe(true);
     expect(res.body.data.storageKey).toBeDefined();
+    expect(res.body.data.fileMimeType).toBe('application/pdf');
+    expect(res.body.data.fileChecksumSha256).toHaveLength(64);
+    expect(['postgres', 'cloudinary']).toContain(res.body.data.storageProvider);
+
+    uploadedReportId = res.body.data.id;
+    uploadedStorageProvider = res.body.data.storageProvider;
   });
 
-  it('Step 6: Patient views longitudinal medical timeline & accesses report', async () => {
+  it('Step 6: Patient views longitudinal medical timeline & downloads report via signed URL', async () => {
     const res = await request(app)
       .get('/api/v1/appointments/my')
       .set('Authorization', `Bearer ${patientPriyaToken}`);
@@ -168,5 +201,24 @@ describe('Master 11-Step Clinical Journey Test', () => {
     expect(myAppt).toBeDefined();
     expect(myAppt.status).toBe('COMPLETED');
     expect(myAppt.medicalReports.length).toBe(1);
+    expect(myAppt.medicalReports[0].id).toBe(uploadedReportId);
+    expect(myAppt.medicalReports[0].fileData).toBeUndefined();
+
+    const dlRes = await request(app)
+      .get(`/api/v1/diagnostics/reports/${uploadedReportId}/download`)
+      .set('Authorization', `Bearer ${patientPriyaToken}`);
+
+    expect(dlRes.status).toBe(200);
+    expect(dlRes.body.success).toBe(true);
+    expect(dlRes.body.data.signedDownloadUrl).toBeDefined();
+    expect(dlRes.body.data.expiresInSeconds).toBe(900);
+
+    if (uploadedStorageProvider === 'postgres') {
+      const signedUrl = new URL(dlRes.body.data.signedDownloadUrl);
+      const fileRes = await request(app).get(`${signedUrl.pathname}${signedUrl.search}`);
+      expect(fileRes.status).toBe(200);
+      expect(fileRes.headers['content-type']).toContain('application/pdf');
+      expect(Buffer.from(fileRes.body).toString('utf8')).toContain('%PDF-1.4');
+    }
   });
 });

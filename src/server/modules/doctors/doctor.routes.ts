@@ -6,6 +6,7 @@ import { requireRole } from '../../middlewares/authz.middleware.js';
 import { RequestWithId } from '../../middlewares/request-logger.js';
 import { UserRole, AppointmentStatus } from '../../../shared/enums.js';
 import { getClinicTodayDateString } from '../../utils/date-time.util.js';
+import { SAFE_MEDICAL_REPORT_SELECT } from '../../services/report-storage.service.js';
 
 export const doctorRoutes = Router();
 
@@ -86,7 +87,7 @@ doctorRoutes.get(
             slot: true,
             consultation: true,
             diagnosticRequests: {
-              include: { report: true },
+              include: { report: { select: SAFE_MEDICAL_REPORT_SELECT } },
             },
           },
           orderBy: [
@@ -207,7 +208,7 @@ doctorRoutes.get(
           },
           diagnosticRequests: {
             include: {
-              report: true,
+              report: { select: SAFE_MEDICAL_REPORT_SELECT },
             },
             orderBy: { createdAt: 'asc' },
           },

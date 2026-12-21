@@ -7,6 +7,7 @@ import { RequestWithId } from '../../middlewares/request-logger.js';
 import { UserRole, AppointmentStatus } from '../../../shared/enums.js';
 import { z } from 'zod';
 import { hashPassword } from '../../utils/password.util.js';
+import { getClinicTodayDateString } from '../../utils/date-time.util.js';
 import { authService } from '../auth/auth.service.js';
 import { registerDoctorSchema } from '../auth/auth.schemas.js';
 
@@ -132,14 +133,17 @@ clinicOpsRoutes.get('/today', async (req: RequestWithId, res: Response, next: Ne
       return sendError(res, 'CLINIC_REQUIRED', 'Clinic ID is required.', 400);
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getClinicTodayDateString();
+    const requestedDate = typeof req.query.date === 'string' && req.query.date.trim()
+      ? req.query.date.trim()
+      : null;
 
     const appointments = await prisma.appointment.findMany({
       where: {
         clinicId: requestedClinicId,
-        slot: {
-          slotDate: todayStr,
-        },
+        slot: requestedDate
+          ? { slotDate: requestedDate }
+          : { slotDate: { gte: todayStr } },
       },
       include: {
         patient: {
@@ -150,15 +154,31 @@ clinicOpsRoutes.get('/today', async (req: RequestWithId, res: Response, next: Ne
         consultation: true,
         diagnosticRequests: true,
       },
-      orderBy: [{ queueNumber: 'asc' }, { slot: { startTime: 'asc' } }],
+      orderBy: [{ slot: { slotDate: 'asc' } }, { queueNumber: 'asc' }, { slot: { startTime: 'asc' } }],
     });
 
+    const todayAppointments = appointments.filter((a) => a.slot?.slotDate === todayStr);
+    const upcomingCount = appointments.filter(
+      (a) =>
+        a.slot &&
+        a.slot.slotDate > todayStr &&
+        a.status !== AppointmentStatus.CANCELLED &&
+        a.status !== AppointmentStatus.NO_SHOW
+    ).length;
+
     const summary = {
-      totalToday: appointments.length,
-      checkedIn: appointments.filter((a) => a.status === AppointmentStatus.CHECKED_IN || a.status === AppointmentStatus.WAITING).length,
-      inConsultation: appointments.filter((a) => a.status === AppointmentStatus.CONSULTATION_STARTED || a.status === AppointmentStatus.DOCTOR_CONNECTED).length,
-      completed: appointments.filter((a) => a.status === AppointmentStatus.COMPLETED).length,
-      pendingDiagnostics: appointments.filter((a) => a.status === AppointmentStatus.DIAGNOSTICS_PENDING).length,
+      todayStr,
+      totalToday: todayAppointments.length,
+      totalUpcoming: upcomingCount,
+      totalSchedule: appointments.length,
+      checkedIn: todayAppointments.filter(
+        (a) => a.status === AppointmentStatus.CHECKED_IN || a.status === AppointmentStatus.WAITING
+      ).length,
+      inConsultation: todayAppointments.filter(
+        (a) => a.status === AppointmentStatus.CONSULTATION_STARTED || a.status === AppointmentStatus.DOCTOR_CONNECTED
+      ).length,
+      completed: todayAppointments.filter((a) => a.status === AppointmentStatus.COMPLETED).length,
+      pendingDiagnostics: todayAppointments.filter((a) => a.status === AppointmentStatus.DIAGNOSTICS_PENDING).length,
     };
 
     return sendSuccess(res, { summary, appointments });
@@ -187,19 +207,23 @@ clinicOpsRoutes.post('/check-in', async (req: RequestWithId, res: Response, next
 
     const appointment = await prisma.appointment.findUnique({
       where: { id: validated.appointmentId },
-      include: { clinic: true, patient: true, doctor: true },
+      include: { clinic: true, patient: true, doctor: true, slot: true },
     });
 
     if (!appointment) {
       return sendError(res, 'NOT_FOUND', 'Appointment not found.', 404);
     }
 
-    // Determine current max queue number today for this clinic
-    const todayStr = new Date().toISOString().split('T')[0];
+    if (role !== UserRole.MASTER_ADMIN && clinicId && appointment.clinicId !== clinicId) {
+      return sendError(res, 'CLINIC_SCOPE_MISMATCH', 'Access denied. Appointment belongs to another clinic.', 403);
+    }
+
+    // Determine current max queue number for this appointment's date at this clinic
+    const targetDateStr = appointment.slot?.slotDate || getClinicTodayDateString();
     const todayAppointments = await prisma.appointment.findMany({
       where: {
         clinicId: appointment.clinicId,
-        slot: { slotDate: todayStr },
+        slot: { slotDate: targetDateStr },
         queueNumber: { not: null },
       },
       select: { queueNumber: true },

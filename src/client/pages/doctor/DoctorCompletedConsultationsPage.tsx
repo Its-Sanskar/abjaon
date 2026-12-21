@@ -14,6 +14,7 @@ import {
   Clock,
   Activity,
   Printer,
+  Download,
   X,
   ChevronDown,
   ChevronUp,
@@ -38,6 +39,26 @@ export const DoctorCompletedConsultationsPage: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'COMPLETED' | 'DIAGNOSTICS_PENDING'>('ALL');
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
   const [printRxRecord, setPrintRxRecord] = useState<any>(null);
+  const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
+  const [reportError, setReportError] = useState<string | null>(null);
+
+  const handleViewDiagnosticReport = async (reportId: string) => {
+    setReportError(null);
+    setDownloadingReportId(reportId);
+    try {
+      const res: any = await api.get(`/diagnostics/reports/${reportId}/download`);
+      const signedUrl = res?.data?.signedDownloadUrl;
+      if (!signedUrl) {
+        setReportError('Could not generate a signed download link for this report.');
+        return;
+      }
+      window.open(signedUrl, '_blank', 'noopener,noreferrer');
+    } catch (err: any) {
+      setReportError(err?.response?.data?.error?.message || 'Failed to open diagnostic report.');
+    } finally {
+      setDownloadingReportId(null);
+    }
+  };
 
   const { data, isLoading } = useQuery({
     queryKey: ['doctor-completed-history'],
@@ -493,9 +514,25 @@ export const DoctorCompletedConsultationsPage: React.FC = () => {
                               >
                                 {req.status.replace(/_/g, ' ')}
                               </span>
+                              {req.report?.id && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleViewDiagnosticReport(req.report.id)}
+                                  disabled={downloadingReportId === req.report.id}
+                                  className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold text-[11px] transition disabled:opacity-50"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>{downloadingReportId === req.report.id ? 'Opening...' : 'View Report'}</span>
+                                </button>
+                              )}
                             </div>
                           ))}
                         </div>
+                        {reportError && (
+                          <div className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
+                            {reportError}
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { AppointmentStatus, UserRole } from '../../../shared/enums.js';
 import { generateAppointmentNumber, generateInvoiceNumber } from './appointment-number.util.js';
 import { isSlotInFuture, parseClinicSlotTimestamp } from '../../utils/date-time.util.js';
+import { SAFE_MEDICAL_REPORT_SELECT } from '../../services/report-storage.service.js';
 
 export const appointmentRoutes = Router();
 
@@ -255,9 +256,11 @@ appointmentRoutes.get('/my', authenticate, async (req: RequestWithId, res: Respo
           include: { items: true },
         },
         diagnosticRequests: {
-          include: { report: true },
+          include: {
+            report: { select: SAFE_MEDICAL_REPORT_SELECT },
+          },
         },
-        medicalReports: true,
+        medicalReports: { select: SAFE_MEDICAL_REPORT_SELECT },
         invoice: true,
       },
       orderBy: { createdAt: 'desc' },

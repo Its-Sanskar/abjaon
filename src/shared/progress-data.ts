@@ -90,15 +90,15 @@ export const MILESTONES_DATA: MilestoneProgress[] = [
   },
   {
     id: 'M4',
-    title: 'Milestone 4 — Medical File Storage & Private S3 Integration',
-    status: 'NOT_STARTED',
-    progressPercent: 0,
-    description: 'Replace simulated report upload with real multipart file upload, magic-byte inspection, and AWS S3 signed URLs.',
+    title: 'Milestone 4 — Medical File Storage & Private Cloudinary Integration',
+    status: 'IMPLEMENTED',
+    progressPercent: 100,
+    description: 'Real multipart file upload with magic-byte inspection, private Cloudinary object storage + persistent PostgreSQL fallback, and 15-minute signed URLs.',
     phases: [
-      { name: 'Phase 4.1: Multer Multipart Upload Pipeline', status: 'NOT_STARTED', notes: 'Currently accepts JSON metadata payload only.' },
-      { name: 'Phase 4.2: File Magic-Byte & Malware Validation', status: 'NOT_STARTED', notes: 'Validate true PDF and image headers, 15MB limit.' },
-      { name: 'Phase 4.3: Private AWS S3 Bucket Integration', status: 'NOT_STARTED', notes: 'Zero public access, KMS encrypted server-side.' },
-      { name: 'Phase 4.4: 15-Minute Expiring Pre-Signed Download URLs', status: 'NOT_STARTED', notes: 'Currently string-interpolates fake S3 signature.' },
+      { name: 'Phase 4.1: Multer Multipart Upload Pipeline', status: 'IMPLEMENTED', notes: 'Memory-buffered multipart upload (15 MB limit) in diagnostic.routes.ts & ClinicDashboard.' },
+      { name: 'Phase 4.2: File Magic-Byte & Malware Validation', status: 'IMPLEMENTED', notes: 'Verifies true PDF, JPEG, PNG, WebP headers + computes SHA-256 checksum.' },
+      { name: 'Phase 4.3: Private Cloudinary Storage Integration', status: 'IMPLEMENTED', notes: 'Uploads privately to Cloudinary (type: private) with persistent PostgreSQL binary fallback.' },
+      { name: 'Phase 4.4: 15-Minute Expiring Pre-Signed Download URLs', status: 'IMPLEMENTED', notes: 'ReBAC-checked 15-min signed Cloudinary or HMAC URLs for Patient, Doctor & Clinic.' },
     ],
   },
   {
