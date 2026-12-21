@@ -135,6 +135,13 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
   const [mediaNotice, setMediaNotice] = useState<string | null>(null);
   const [isExpanded, setIsExpanded] = useState(false);
 
+  // Camera & Microphone Device Selection
+  const [videoDevices, setVideoDevices] = useState<MediaDeviceInfo[]>([]);
+  const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
+  const [selectedCameraId, setSelectedCameraId] = useState<string>('');
+  const [selectedMicId, setSelectedMicId] = useState<string>('');
+  const [switchingDevice, setSwitchingDevice] = useState<'camera' | 'mic' | null>(null);
+
   // Call session telemetry
   const [remotePeers, setRemotePeers] = useState<RemotePeerState[]>([]);
   const [callSeconds, setCallSeconds] = useState(0);
@@ -147,6 +154,46 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
   const tokenDataRef = useRef<VideoRoomGrant | null>(initialTokenData);
 
   tokenDataRef.current = tokenData;
+
+  const refreshMediaDevices = useCallback(async (streamForDefaults?: MediaStream | null) => {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const cams = devices.filter((d) => d.kind === 'videoinput');
+      const mics = devices.filter((d) => d.kind === 'audioinput');
+      setVideoDevices(cams);
+      setAudioDevices(mics);
+
+      const activeStream = streamForDefaults ?? localStreamRef.current;
+      const activeCamId = activeStream?.getVideoTracks()[0]?.getSettings?.().deviceId;
+      const activeMicId = activeStream?.getAudioTracks()[0]?.getSettings?.().deviceId;
+
+      if (activeCamId) {
+        setSelectedCameraId(activeCamId);
+      } else if (cams.length > 0) {
+        setSelectedCameraId((prev) => (cams.some((c) => c.deviceId === prev) ? prev : cams[0].deviceId));
+      }
+
+      if (activeMicId) {
+        setSelectedMicId(activeMicId);
+      } else if (mics.length > 0) {
+        setSelectedMicId((prev) => (mics.some((m) => m.deviceId === prev) ? prev : mics[0].deviceId));
+      }
+    } catch {
+      // enumerateDevices may be unavailable in restricted contexts
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!navigator.mediaDevices?.addEventListener) return;
+    const onDeviceChange = () => {
+      refreshMediaDevices();
+    };
+    navigator.mediaDevices.addEventListener('devicechange', onDeviceChange);
+    return () => {
+      navigator.mediaDevices.removeEventListener('devicechange', onDeviceChange);
+    };
+  }, [refreshMediaDevices]);
 
   const fetchToken = useCallback(async () => {
     try {
@@ -337,6 +384,7 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       setLocalStream(acquiredStream);
       setAudioEnabled(hasAudio);
       setVideoEnabled(hasVideo);
+      await refreshMediaDevices(acquiredStream);
 
       socket.emit('join_consultation_room', {
         roomSessionId: roomName,
@@ -364,10 +412,10 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       for (const peer of data.peers) {
         const pc = createPeerConnection(peer.socketId, peer);
         try {
-          // Ensure receive transceivers exist even if local device is in listen-only mode
+          // Ensure sendrecv transceivers exist so user can hot-enable a camera/mic later
           if (!localStreamRef.current) {
-            pc.addTransceiver('video', { direction: 'recvonly' });
-            pc.addTransceiver('audio', { direction: 'recvonly' });
+            pc.addTransceiver('video', { direction: 'sendrecv' });
+            pc.addTransceiver('audio', { direction: 'sendrecv' });
           }
           const offer = await pc.createOffer();
           await pc.setLocalDescription(offer);
@@ -617,6 +665,112 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
     }
   };
 
+  const handleCameraChange = async (newDeviceId: string) => {
+    if (!newDeviceId || !navigator.mediaDevices?.getUserMedia) return;
+    setSwitchingDevice('camera');
+    setMediaNotice(null);
+    try {
+      if (screenSharing && screenStreamRef.current) {
+        screenStreamRef.current.getTracks().forEach((t) => t.stop());
+        screenStreamRef.current = null;
+        setScreenSharing(false);
+      }
+
+      const newCamStream = await navigator.mediaDevices.getUserMedia({
+        video: { deviceId: { exact: newDeviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+      const newVideoTrack = newCamStream.getVideoTracks()[0];
+      if (!newVideoTrack) return;
+      newVideoTrack.enabled = videoEnabled;
+
+      const prevStream = localStreamRef.current;
+      const existingAudioTracks = prevStream ? prevStream.getAudioTracks() : [];
+      if (prevStream) {
+        prevStream.getVideoTracks().forEach((t) => t.stop());
+      }
+
+      const updatedStream = new MediaStream([...existingAudioTracks, newVideoTrack]);
+      localStreamRef.current = updatedStream;
+      setLocalStream(updatedStream);
+      setSelectedCameraId(newDeviceId);
+
+      // Hot-swap video track across all connected peers without dropping the call
+      for (const pc of peerConnectionsRef.current.values()) {
+        const videoTransceiver = pc
+          .getTransceivers()
+          .find((t) => t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video');
+        if (videoTransceiver?.sender) {
+          await videoTransceiver.sender.replaceTrack(newVideoTrack);
+        } else {
+          pc.addTrack(newVideoTrack, updatedStream);
+        }
+      }
+
+      await refreshMediaDevices(updatedStream);
+    } catch (err: any) {
+      setMediaNotice(
+        err?.message
+          ? `Could not switch camera: ${err.message}`
+          : 'Selected camera is unavailable or busy in another application.'
+      );
+    } finally {
+      setSwitchingDevice(null);
+    }
+  };
+
+  const handleMicChange = async (newDeviceId: string) => {
+    if (!newDeviceId || !navigator.mediaDevices?.getUserMedia) return;
+    setSwitchingDevice('mic');
+    setMediaNotice(null);
+    try {
+      const newMicStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          deviceId: { exact: newDeviceId },
+          echoCancellation: true,
+          noiseSuppression: true,
+        },
+        video: false,
+      });
+      const newAudioTrack = newMicStream.getAudioTracks()[0];
+      if (!newAudioTrack) return;
+      newAudioTrack.enabled = audioEnabled;
+
+      const prevStream = localStreamRef.current;
+      const existingVideoTracks = prevStream ? prevStream.getVideoTracks() : [];
+      if (prevStream) {
+        prevStream.getAudioTracks().forEach((t) => t.stop());
+      }
+
+      const updatedStream = new MediaStream([newAudioTrack, ...existingVideoTracks]);
+      localStreamRef.current = updatedStream;
+      setLocalStream(updatedStream);
+      setSelectedMicId(newDeviceId);
+
+      // Hot-swap microphone track across all connected peers without dropping the call
+      for (const pc of peerConnectionsRef.current.values()) {
+        const audioTransceiver = pc
+          .getTransceivers()
+          .find((t) => t.sender.track?.kind === 'audio' || t.receiver.track?.kind === 'audio');
+        if (audioTransceiver?.sender) {
+          await audioTransceiver.sender.replaceTrack(newAudioTrack);
+        } else {
+          pc.addTrack(newAudioTrack, updatedStream);
+        }
+      }
+
+      await refreshMediaDevices(updatedStream);
+    } catch (err: any) {
+      setMediaNotice(
+        err?.message
+          ? `Could not switch microphone: ${err.message}`
+          : 'Selected microphone is unavailable.'
+      );
+    } finally {
+      setSwitchingDevice(null);
+    }
+  };
+
   const handleLeaveCall = async () => {
     try {
       await api.post(`/consultations/${appointmentId}/end-call`);
@@ -843,6 +997,71 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
           </div>
         )}
       </div>
+
+      {/* Camera & Microphone Device Selector Strip */}
+      {(videoDevices.length > 0 || audioDevices.length > 0) && (
+        <div className="px-3 sm:px-4 py-2 bg-slate-900/95 border-t border-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+          <div className="flex items-center space-x-2 min-w-0 bg-slate-950/70 border border-slate-800 rounded-xl px-2.5 py-1.5">
+            <Mic className="w-3.5 h-3.5 text-teal-400 flex-shrink-0" />
+            <label htmlFor="webrtc-mic-select" className="text-[11px] font-semibold text-slate-400 flex-shrink-0">
+              Mic:
+            </label>
+            <select
+              id="webrtc-mic-select"
+              value={selectedMicId}
+              disabled={switchingDevice !== null || audioDevices.length === 0}
+              onChange={(e) => handleMicChange(e.target.value)}
+              className="flex-1 min-w-0 bg-transparent text-slate-100 text-xs font-medium focus:outline-none cursor-pointer truncate disabled:opacity-50"
+            >
+              {audioDevices.length === 0 ? (
+                <option value="" className="bg-slate-900 text-slate-300">
+                  No microphone found
+                </option>
+              ) : (
+                audioDevices.map((mic, idx) => (
+                  <option
+                    key={mic.deviceId || `mic-${idx}`}
+                    value={mic.deviceId}
+                    className="bg-slate-900 text-slate-100"
+                  >
+                    {mic.label || `Microphone ${idx + 1}`}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          <div className="flex items-center space-x-2 min-w-0 bg-slate-950/70 border border-slate-800 rounded-xl px-2.5 py-1.5">
+            <Video className="w-3.5 h-3.5 text-teal-400 flex-shrink-0" />
+            <label htmlFor="webrtc-cam-select" className="text-[11px] font-semibold text-slate-400 flex-shrink-0">
+              Camera:
+            </label>
+            <select
+              id="webrtc-cam-select"
+              value={selectedCameraId}
+              disabled={switchingDevice !== null || videoDevices.length === 0}
+              onChange={(e) => handleCameraChange(e.target.value)}
+              className="flex-1 min-w-0 bg-transparent text-slate-100 text-xs font-medium focus:outline-none cursor-pointer truncate disabled:opacity-50"
+            >
+              {videoDevices.length === 0 ? (
+                <option value="" className="bg-slate-900 text-slate-300">
+                  No camera found
+                </option>
+              ) : (
+                videoDevices.map((cam, idx) => (
+                  <option
+                    key={cam.deviceId || `cam-${idx}`}
+                    value={cam.deviceId}
+                    className="bg-slate-900 text-slate-100"
+                  >
+                    {cam.label || `Camera ${idx + 1}`}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+        </div>
+      )}
 
       {/* Clinical Video Controls Bar */}
       <div className="px-4 py-3 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
