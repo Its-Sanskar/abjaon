@@ -16,6 +16,8 @@ authRoutes.post('/register-doctor', authRegisterLimiter, authController.register
 authRoutes.post('/login', authLoginLimiter, authController.login);
 authRoutes.post('/verify-otp', authOtpLimiter, authController.verifyOtp);
 authRoutes.get('/me', authenticate, authController.getMe);
+authRoutes.put('/profile', authenticate, authController.updateProfile);
+authRoutes.post('/change-password', authenticate, authController.changePassword);
 authRoutes.post('/refresh', authController.refresh);
 authRoutes.post('/logout', authController.logout);
 

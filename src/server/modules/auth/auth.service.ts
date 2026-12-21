@@ -63,11 +63,14 @@ export class AuthService {
     address?: string | null;
     emergencyContact?: string | null;
   }) {
+    const normalizedEmail = data.email ? data.email.trim().toLowerCase() : null;
+    const normalizedPhone = data.phone.trim();
+
     const existingUser = await prisma.user.findFirst({
       where: {
         OR: [
-          { phone: data.phone },
-          ...(data.email ? [{ email: data.email }] : []),
+          { phone: normalizedPhone },
+          ...(normalizedEmail ? [{ email: normalizedEmail }] : []),
         ],
       },
     });
@@ -80,30 +83,33 @@ export class AuthService {
     }
 
     const passwordHash = await hashPassword(data.password);
-
-    const user = await prisma.user.create({
-      data: {
-        phone: data.phone,
-        email: data.email || null,
-        passwordHash,
-        role: UserRole.PATIENT,
-        status: 'ACTIVE',
-        isPhoneVerified: true, // Auto-verify for development
-      },
-    });
-
     const resolvedCityId = await this.resolveCityId(data.cityId, data.cityName, false);
 
-    const patient = await prisma.patient.create({
-      data: {
-        userId: user.id,
-        fullName: data.fullName,
-        cityId: resolvedCityId,
-        dateOfBirth: data.dateOfBirth || null,
-        gender: (data.gender as any) || null,
-        address: data.address || null,
-        emergencyContact: data.emergencyContact || null,
-      },
+    const { user, patient } = await prisma.$transaction(async (tx) => {
+      const createdUser = await tx.user.create({
+        data: {
+          phone: normalizedPhone,
+          email: normalizedEmail,
+          passwordHash,
+          role: UserRole.PATIENT,
+          status: 'ACTIVE',
+          isPhoneVerified: true, // Auto-verify for development
+        },
+      });
+
+      const createdPatient = await tx.patient.create({
+        data: {
+          userId: createdUser.id,
+          fullName: data.fullName.trim(),
+          cityId: resolvedCityId,
+          dateOfBirth: data.dateOfBirth || null,
+          gender: (data.gender as any) || null,
+          address: data.address || null,
+          emergencyContact: data.emergencyContact || null,
+        },
+      });
+
+      return { user: createdUser, patient: createdPatient };
     });
 
     const sessionUser: AuthSessionUser = {
@@ -437,17 +443,39 @@ export class AuthService {
       where: { id: userId },
       include: {
         patient: true,
-        doctor: true,
+        doctor: {
+          include: {
+            clinicAssocs: {
+              where: { isActive: true },
+              include: {
+                clinic: {
+                  include: { city: true },
+                },
+              },
+            },
+          },
+        },
         clinicStaff: {
-          include: { clinic: true },
+          include: {
+            clinic: {
+              include: { city: true },
+            },
+          },
         },
       },
     });
 
-    if (!user) {
+    if (!user || user.deletedAt) {
       const error: any = new Error('User not found.');
       error.code = 'USER_NOT_FOUND';
       error.statusCode = 404;
+      throw error;
+    }
+
+    if (user.status !== 'ACTIVE') {
+      const error: any = new Error(`Account is currently ${user.status.toLowerCase()}.`);
+      error.code = 'ACCOUNT_INACTIVE';
+      error.statusCode = 403;
       throw error;
     }
 
@@ -487,6 +515,13 @@ export class AuthService {
 
     return {
       user: sessionUser,
+      accountMeta: {
+        status: user.status,
+        isEmailVerified: user.isEmailVerified,
+        isPhoneVerified: user.isPhoneVerified,
+        lastLoginAt: user.lastLoginAt,
+        createdAt: user.createdAt,
+      },
       ...extraData,
     };
   }
@@ -773,6 +808,210 @@ export class AuthService {
       message:
         'Doctor registration submitted successfully! Your medical license credentials will be verified by the Master Administrator before account activation.',
     };
+  }
+
+  async updateProfile(
+    userId: string,
+    data: {
+      fullName?: string;
+      email?: string | null;
+      phone?: string;
+      specialization?: string;
+      qualifications?: string;
+      experienceYears?: number;
+      consultationFee?: number;
+      bio?: string | null;
+      designation?: string;
+      clinicPhone?: string;
+      clinicEmail?: string | null;
+      clinicAddressLine?: string;
+      openingTime?: string;
+      closingTime?: string;
+    },
+    reqMeta?: { ip?: string; userAgent?: string }
+  ) {
+    const existing = await prisma.user.findUnique({
+      where: { id: userId },
+      include: {
+        patient: true,
+        doctor: true,
+        clinicStaff: { include: { clinic: true } },
+      },
+    });
+
+    if (!existing || existing.deletedAt || existing.status !== 'ACTIVE') {
+      const error: any = new Error('Active user account not found.');
+      error.code = 'USER_NOT_FOUND';
+      error.statusCode = 404;
+      throw error;
+    }
+
+    let normalizedEmail: string | null | undefined = undefined;
+    if (data.email !== undefined) {
+      normalizedEmail = data.email ? data.email.trim().toLowerCase() : null;
+      if (normalizedEmail) {
+        const conflict = await prisma.user.findFirst({
+          where: { email: normalizedEmail, id: { not: userId }, deletedAt: null },
+        });
+        if (conflict) {
+          const err: any = new Error('This email address is already linked to another account.');
+          err.code = 'EMAIL_EXISTS';
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+    }
+
+    let normalizedPhone: string | undefined = undefined;
+    if (data.phone !== undefined) {
+      normalizedPhone = data.phone.trim();
+      if (normalizedPhone !== existing.phone) {
+        const conflict = await prisma.user.findFirst({
+          where: { phone: normalizedPhone, id: { not: userId }, deletedAt: null },
+        });
+        if (conflict) {
+          const err: any = new Error('This phone number is already registered to another account.');
+          err.code = 'PHONE_EXISTS';
+          err.statusCode = 409;
+          throw err;
+        }
+      }
+    }
+
+    if (
+      data.openingTime &&
+      data.closingTime &&
+      data.closingTime <= data.openingTime
+    ) {
+      const err: any = new Error('Clinic closing time must be later than opening time.');
+      err.code = 'INVALID_HOURS';
+      err.statusCode = 400;
+      throw err;
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (normalizedEmail !== undefined || normalizedPhone !== undefined) {
+        await tx.user.update({
+          where: { id: userId },
+          data: {
+            ...(normalizedEmail !== undefined ? { email: normalizedEmail } : {}),
+            ...(normalizedPhone !== undefined ? { phone: normalizedPhone } : {}),
+          },
+        });
+      }
+
+      if (existing.role === UserRole.DOCTOR && existing.doctor) {
+        await tx.doctor.update({
+          where: { id: existing.doctor.id },
+          data: {
+            ...(data.fullName ? { fullName: data.fullName.trim() } : {}),
+            ...(data.specialization ? { specialization: data.specialization.trim() } : {}),
+            ...(data.qualifications ? { qualifications: data.qualifications.trim() } : {}),
+            ...(data.experienceYears !== undefined ? { experienceYears: data.experienceYears } : {}),
+            ...(data.consultationFee !== undefined ? { consultationFee: data.consultationFee } : {}),
+            ...(data.bio !== undefined ? { bio: data.bio ? data.bio.trim() : null } : {}),
+          },
+        });
+      } else if (
+        (existing.role === UserRole.CLINIC_STAFF || existing.role === UserRole.CLINIC_ADMIN) &&
+        existing.clinicStaff
+      ) {
+        await tx.clinicStaff.update({
+          where: { id: existing.clinicStaff.id },
+          data: {
+            ...(data.fullName ? { fullName: data.fullName.trim() } : {}),
+            ...(data.designation ? { designation: data.designation.trim() } : {}),
+          },
+        });
+
+        if (
+          existing.role === UserRole.CLINIC_ADMIN &&
+          (data.clinicPhone !== undefined ||
+            data.clinicEmail !== undefined ||
+            data.clinicAddressLine !== undefined ||
+            data.openingTime !== undefined ||
+            data.closingTime !== undefined)
+        ) {
+          await tx.clinic.update({
+            where: { id: existing.clinicStaff.clinicId },
+            data: {
+              ...(data.clinicPhone ? { phone: data.clinicPhone.trim() } : {}),
+              ...(data.clinicEmail !== undefined
+                ? { email: data.clinicEmail ? data.clinicEmail.trim().toLowerCase() : null }
+                : {}),
+              ...(data.clinicAddressLine ? { addressLine: data.clinicAddressLine.trim() } : {}),
+              ...(data.openingTime ? { openingTime: data.openingTime } : {}),
+              ...(data.closingTime ? { closingTime: data.closingTime } : {}),
+            },
+          });
+        }
+      } else if (existing.role === UserRole.PATIENT && existing.patient && data.fullName) {
+        await tx.patient.update({
+          where: { id: existing.patient.id },
+          data: { fullName: data.fullName.trim() },
+        });
+      }
+
+      await tx.auditLog.create({
+        data: {
+          actorUserId: userId,
+          actorRole: existing.role,
+          ipAddress: reqMeta?.ip || '127.0.0.1',
+          userAgent: reqMeta?.userAgent || '',
+          resourceType: 'USER',
+          resourceId: userId,
+          actionType: 'PROFILE_UPDATED',
+          description: `Updated account profile information (${existing.role})`,
+        },
+      });
+    });
+
+    return this.getSessionContext(userId);
+  }
+
+  async changePassword(
+    userId: string,
+    currentPassword: string,
+    newPassword: string,
+    reqMeta?: { ip?: string; userAgent?: string }
+  ) {
+    const user = await prisma.user.findUnique({ where: { id: userId } });
+    if (!user || user.deletedAt || user.status !== 'ACTIVE') {
+      const err: any = new Error('Active user account not found.');
+      err.code = 'USER_NOT_FOUND';
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const isMatch = await verifyPassword(currentPassword, user.passwordHash);
+    if (!isMatch) {
+      const err: any = new Error('Current password is incorrect.');
+      err.code = 'INVALID_CURRENT_PASSWORD';
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const newHash = await hashPassword(newPassword);
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { id: userId },
+        data: { passwordHash: newHash },
+      }),
+      prisma.auditLog.create({
+        data: {
+          actorUserId: userId,
+          actorRole: user.role,
+          ipAddress: reqMeta?.ip || '127.0.0.1',
+          userAgent: reqMeta?.userAgent || '',
+          resourceType: 'USER',
+          resourceId: userId,
+          actionType: 'PASSWORD_CHANGED',
+          description: 'User updated account password successfully.',
+        },
+      }),
+    ]);
+
+    return { message: 'Password updated successfully.' };
   }
 }
 

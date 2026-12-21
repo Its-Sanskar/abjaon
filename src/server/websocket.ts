@@ -1,6 +1,8 @@
 import { Server as SocketIOServer } from 'socket.io';
 import { Server as HttpServer } from 'http';
 import logger from './utils/logger.js';
+import { verifyAccessToken } from './utils/jwt.util.js';
+import { UserRole } from '../shared/enums.js';
 
 export interface ConsultationRoomPeer {
   socketId: string;
@@ -46,23 +48,61 @@ export function setupWebSocket(httpServer: HttpServer) {
     socketToRoom.delete(socketId);
   };
 
+  io.use((socket, next) => {
+    const authToken =
+      typeof socket.handshake.auth?.token === 'string'
+        ? socket.handshake.auth.token
+        : typeof socket.handshake.headers?.authorization === 'string' &&
+          socket.handshake.headers.authorization.startsWith('Bearer ')
+        ? socket.handshake.headers.authorization.slice(7)
+        : '';
+
+    if (authToken) {
+      const decoded = verifyAccessToken(authToken);
+      if (decoded) {
+        socket.data.user = decoded;
+        return next();
+      }
+    }
+    return next(new Error('UNAUTHORIZED'));
+  });
+
   io.on('connection', (socket) => {
-    logger.info({ socketId: socket.id }, 'Socket client connected');
+    const sessionUser = socket.data.user;
+    logger.info({ socketId: socket.id, userId: sessionUser?.userId }, 'Socket client connected');
 
     socket.on('join_clinic_room', (clinicId: string) => {
-      if (!clinicId) return;
+      if (!clinicId || !sessionUser) return;
+      if (
+        sessionUser.role !== UserRole.MASTER_ADMIN &&
+        sessionUser.clinicId !== clinicId
+      ) {
+        return;
+      }
       socket.join(`clinic_${clinicId}`);
       logger.info({ socketId: socket.id, clinicId }, 'Joined clinic room');
     });
 
     socket.on('join_doctor_room', (doctorId: string) => {
-      if (!doctorId) return;
+      if (!doctorId || !sessionUser) return;
+      if (
+        sessionUser.role !== UserRole.MASTER_ADMIN &&
+        sessionUser.doctorId !== doctorId
+      ) {
+        return;
+      }
       socket.join(`doctor_${doctorId}`);
       logger.info({ socketId: socket.id, doctorId }, 'Joined doctor room');
     });
 
     socket.on('join_patient_room', (patientId: string) => {
-      if (!patientId) return;
+      if (!patientId || !sessionUser) return;
+      if (
+        sessionUser.role !== UserRole.MASTER_ADMIN &&
+        sessionUser.patientId !== patientId
+      ) {
+        return;
+      }
       socket.join(`patient_${patientId}`);
       logger.info({ socketId: socket.id, patientId }, 'Joined patient room');
     });
@@ -137,9 +177,11 @@ export function setupWebSocket(httpServer: HttpServer) {
     socket.on(
       'webrtc:offer',
       (data: { targetSocketId: string; roomSessionId: string; sdp: any }) => {
-        if (!data?.targetSocketId || !data?.sdp) return;
+        if (!data?.targetSocketId || !data?.sdp || !data?.roomSessionId) return;
+        if (socketToRoom.get(socket.id) !== data.roomSessionId) return;
         const peers = roomPeers.get(data.roomSessionId);
-        const sender = peers?.get(socket.id);
+        if (!peers?.has(data.targetSocketId)) return;
+        const sender = peers.get(socket.id);
         io.to(data.targetSocketId).emit('webrtc:offer', {
           fromSocketId: socket.id,
           roomSessionId: data.roomSessionId,
@@ -152,7 +194,10 @@ export function setupWebSocket(httpServer: HttpServer) {
     socket.on(
       'webrtc:answer',
       (data: { targetSocketId: string; roomSessionId: string; sdp: any }) => {
-        if (!data?.targetSocketId || !data?.sdp) return;
+        if (!data?.targetSocketId || !data?.sdp || !data?.roomSessionId) return;
+        if (socketToRoom.get(socket.id) !== data.roomSessionId) return;
+        const peers = roomPeers.get(data.roomSessionId);
+        if (!peers?.has(data.targetSocketId)) return;
         io.to(data.targetSocketId).emit('webrtc:answer', {
           fromSocketId: socket.id,
           roomSessionId: data.roomSessionId,
@@ -164,7 +209,10 @@ export function setupWebSocket(httpServer: HttpServer) {
     socket.on(
       'webrtc:ice_candidate',
       (data: { targetSocketId: string; roomSessionId: string; candidate: any }) => {
-        if (!data?.targetSocketId || !data?.candidate) return;
+        if (!data?.targetSocketId || !data?.candidate || !data?.roomSessionId) return;
+        if (socketToRoom.get(socket.id) !== data.roomSessionId) return;
+        const peers = roomPeers.get(data.roomSessionId);
+        if (!peers?.has(data.targetSocketId)) return;
         io.to(data.targetSocketId).emit('webrtc:ice_candidate', {
           fromSocketId: socket.id,
           roomSessionId: data.roomSessionId,

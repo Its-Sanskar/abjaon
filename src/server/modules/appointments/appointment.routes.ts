@@ -4,7 +4,7 @@ import { sendSuccess, sendError } from '../../utils/response.util.js';
 import { authenticate } from '../../middlewares/auth.middleware.js';
 import { RequestWithId } from '../../middlewares/request-logger.js';
 import { z } from 'zod';
-import { AppointmentStatus, UserRole } from '../../../shared/enums.js';
+import { AppointmentStatus, PaymentStatus, UserRole } from '../../../shared/enums.js';
 import { generateAppointmentNumber, generateInvoiceNumber } from './appointment-number.util.js';
 import { isSlotInFuture, parseClinicSlotTimestamp } from '../../utils/date-time.util.js';
 import { SAFE_MEDICAL_REPORT_SELECT } from '../../services/report-storage.service.js';
@@ -23,22 +23,36 @@ const createAppointmentSchema = z.object({
 appointmentRoutes.post('/', authenticate, async (req: RequestWithId, res: Response, next: NextFunction) => {
   try {
     const validated = createAppointmentSchema.parse(req.body);
-    const { role, patientId: authPatientId, clinicId: authClinicId, userId } = req.user!;
+    const { role, patientId: authPatientId, doctorId: authDoctorId, clinicId: authClinicId, userId } = req.user!;
 
     let effectivePatientId = authPatientId;
 
     if (role === UserRole.CLINIC_STAFF || role === UserRole.CLINIC_ADMIN) {
-      if (authClinicId && validated.clinicId !== authClinicId) {
+      if (!authClinicId || validated.clinicId !== authClinicId) {
         return sendError(res, 'CLINIC_SCOPE_MISMATCH', 'Clinic staff can only book appointments for their own clinic.', 403);
       }
       if (!validated.patientId) {
         return sendError(res, 'PATIENT_REQUIRED', 'patientId is required when booking as clinic staff.', 400);
       }
       effectivePatientId = validated.patientId;
+    } else if (role === UserRole.MASTER_ADMIN) {
+      if (validated.patientId) {
+        effectivePatientId = validated.patientId;
+      }
+    } else if (role !== UserRole.PATIENT) {
+      return sendError(res, 'FORBIDDEN', 'Your account role cannot create patient appointments.', 403);
     }
 
     if (!effectivePatientId) {
-      return sendError(res, 'FORBIDDEN', 'No associated patient profile found.', 403);
+      return sendError(res, 'PATIENT_REQUIRED', 'A valid patient profile is required to book an appointment.', 400);
+    }
+
+    const patientRecord = await prisma.patient.findFirst({
+      where: { id: effectivePatientId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!patientRecord) {
+      return sendError(res, 'PATIENT_NOT_FOUND', 'Patient profile not found or inactive.', 404);
     }
 
     // Verify clinic is active & verified, doctor is active & verified, and doctor is actively linked to this clinic
@@ -231,6 +245,14 @@ appointmentRoutes.post('/', authenticate, async (req: RequestWithId, res: Respon
       return { ...appointment, invoice };
     });
 
+    const io = req.app.get('io');
+    if (io) {
+      const payload = { appointmentId: result.id, clinicId: result.clinicId, doctorId: result.doctorId, status: result.status };
+      io.to(`clinic_${result.clinicId}`).emit('queue:updated', payload);
+      io.to(`doctor_${result.doctorId}`).emit('queue:updated', payload);
+      io.to(`patient_${result.patientId}`).emit('queue:updated', payload);
+    }
+
     return sendSuccess(res, result, 201);
   } catch (error) {
     next(error);
@@ -276,7 +298,7 @@ appointmentRoutes.get('/my', authenticate, async (req: RequestWithId, res: Respo
 appointmentRoutes.post('/:id/cancel', authenticate, async (req: RequestWithId, res: Response, next: NextFunction) => {
   try {
     const { id } = req.params;
-    const { role, patientId, clinicId, userId } = req.user!;
+    const { role, patientId, clinicId, doctorId, userId } = req.user!;
     const { reason } = req.body || {};
 
     const appointment = await prisma.appointment.findUnique({
@@ -288,24 +310,49 @@ appointmentRoutes.post('/:id/cancel', authenticate, async (req: RequestWithId, r
       return sendError(res, 'APPOINTMENT_NOT_FOUND', 'Appointment not found.', 404);
     }
 
-    if (appointment.status === AppointmentStatus.CANCELLED) {
-      return sendError(res, 'ALREADY_CANCELLED', 'This appointment has already been cancelled.', 400);
-    }
-
-    if (appointment.status === AppointmentStatus.COMPLETED || appointment.status === AppointmentStatus.CONSULTATION_STARTED) {
-      return sendError(res, 'CANNOT_CANCEL_ACTIVE', 'Completed or in-progress consultations cannot be cancelled.', 400);
-    }
-
-    if ((role === UserRole.CLINIC_ADMIN || role === UserRole.CLINIC_STAFF) && appointment.clinicId !== clinicId) {
-      return sendError(res, 'FORBIDDEN', 'Cannot cancel appointments belonging to another clinic.', 403);
-    }
-
-    // Authorization & 2h Cutoff Verification for Patients
+    // Strict RBAC + ReBAC authorization
     if (role === UserRole.PATIENT) {
       if (appointment.patientId !== patientId) {
         return sendError(res, 'FORBIDDEN', 'Cannot cancel another patient\'s appointment.', 403);
       }
+    } else if (role === UserRole.CLINIC_ADMIN || role === UserRole.CLINIC_STAFF) {
+      if (!clinicId || appointment.clinicId !== clinicId) {
+        return sendError(res, 'FORBIDDEN', 'Cannot cancel appointments belonging to another clinic.', 403);
+      }
+    } else if (role === UserRole.DOCTOR) {
+      if (!doctorId || appointment.doctorId !== doctorId) {
+        return sendError(res, 'FORBIDDEN', 'Cannot cancel an appointment assigned to another doctor.', 403);
+      }
+    } else if (role !== UserRole.MASTER_ADMIN) {
+      return sendError(res, 'FORBIDDEN', 'You are not authorized to cancel appointments.', 403);
+    }
 
+    if (appointment.status === AppointmentStatus.CANCELLED) {
+      return sendError(res, 'ALREADY_CANCELLED', 'This appointment has already been cancelled.', 400);
+    }
+
+    const cancellableStatuses: AppointmentStatus[] =
+      role === UserRole.PATIENT
+        ? [AppointmentStatus.BOOKED, AppointmentStatus.CONFIRMED, AppointmentStatus.PATIENT_ARRIVED]
+        : [
+            AppointmentStatus.BOOKED,
+            AppointmentStatus.CONFIRMED,
+            AppointmentStatus.PATIENT_ARRIVED,
+            AppointmentStatus.CHECKED_IN,
+            AppointmentStatus.WAITING,
+          ];
+
+    if (!cancellableStatuses.includes(appointment.status as AppointmentStatus)) {
+      return sendError(
+        res,
+        'CANNOT_CANCEL_ACTIVE',
+        `Appointments in status "${appointment.status}" cannot be cancelled.`,
+        400
+      );
+    }
+
+    // 2h Cutoff Verification for Patients
+    if (role === UserRole.PATIENT) {
       const slotTime = parseClinicSlotTimestamp(appointment.slot.slotDate, appointment.slot.startTime);
       const now = Date.now();
       const twoHoursMs = 2 * 60 * 60 * 1000;
@@ -320,21 +367,41 @@ appointmentRoutes.post('/:id/cancel', authenticate, async (req: RequestWithId, r
       }
     }
 
-    // Cancel appointment and free the slot
-    await prisma.$transaction([
-      prisma.appointment.update({
-        where: { id },
+    // Cancel appointment atomically, release slot, and settle pending invoice
+    await prisma.$transaction(async (tx) => {
+      const guard = await tx.appointment.updateMany({
+        where: {
+          id,
+          status: { in: cancellableStatuses },
+        },
         data: {
           status: AppointmentStatus.CANCELLED,
           cancelledAt: new Date(),
           cancellationReason: reason || 'Cancelled by user',
         },
-      }),
-      prisma.doctorAvailabilitySlot.update({
+      });
+
+      if (guard.count === 0) {
+        const err: any = new Error('This appointment can no longer be cancelled.');
+        err.code = 'CANNOT_CANCEL_ACTIVE';
+        err.statusCode = 409;
+        throw err;
+      }
+
+      await tx.doctorAvailabilitySlot.update({
         where: { id: appointment.slotId },
         data: { isBooked: false },
-      }),
-      prisma.auditLog.create({
+      });
+
+      await tx.paymentInvoice.updateMany({
+        where: {
+          appointmentId: appointment.id,
+          status: PaymentStatus.PENDING,
+        },
+        data: { status: PaymentStatus.FAILED },
+      });
+
+      await tx.auditLog.create({
         data: {
           actorUserId: userId,
           actorRole: role,
@@ -345,8 +412,16 @@ appointmentRoutes.post('/:id/cancel', authenticate, async (req: RequestWithId, r
           actionType: 'CANCEL_APPOINTMENT',
           description: `Cancelled appointment ${appointment.appointmentNumber}: ${reason || 'User initiated'}`,
         },
-      }),
-    ]);
+      });
+    });
+
+    const io = req.app.get('io');
+    if (io) {
+      const payload = { appointmentId: appointment.id, status: AppointmentStatus.CANCELLED };
+      io.to(`clinic_${appointment.clinicId}`).emit('queue:updated', payload);
+      io.to(`doctor_${appointment.doctorId}`).emit('queue:updated', payload);
+      io.to(`patient_${appointment.patientId}`).emit('queue:updated', payload);
+    }
 
     return sendSuccess(res, { message: 'Appointment cancelled successfully and slot released.' });
   } catch (error) {

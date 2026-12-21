@@ -4,7 +4,7 @@ import { sendSuccess, sendError } from '../../utils/response.util.js';
 import { authenticate } from '../../middlewares/auth.middleware.js';
 import { requireDoctorPatientRelationship } from '../../middlewares/authz.middleware.js';
 import { RequestWithId } from '../../middlewares/request-logger.js';
-import { UserRole } from '../../../shared/enums.js';
+import { AppointmentStatus, UserRole } from '../../../shared/enums.js';
 import { SAFE_MEDICAL_REPORT_SELECT } from '../../services/report-storage.service.js';
 
 export const medicalRecordRoutes = Router();
@@ -19,7 +19,20 @@ medicalRecordRoutes.get(
       const { patientId } = req.params;
 
       const consultations = await prisma.consultation.findMany({
-        where: { patientId },
+        where: {
+          patientId,
+          completedAt: { not: null },
+          appointment: {
+            status: {
+              in: [
+                AppointmentStatus.CONSULTATION_COMPLETED,
+                AppointmentStatus.DIAGNOSTICS_PENDING,
+                AppointmentStatus.REPORT_UPLOADED,
+                AppointmentStatus.COMPLETED,
+              ],
+            },
+          },
+        },
         include: {
           appointment: {
             include: { clinic: true, slot: true },

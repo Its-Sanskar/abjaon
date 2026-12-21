@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate, Link } from 'react-router-dom';
 import { LogOut, Menu } from 'lucide-react';
@@ -9,13 +9,36 @@ interface NavbarProps {
   onToggleMobileNav?: () => void;
 }
 
+function getRoleHomePath(role?: UserRole): string {
+  switch (role) {
+    case UserRole.DOCTOR:
+      return '/doctor/dashboard';
+    case UserRole.CLINIC_STAFF:
+    case UserRole.CLINIC_ADMIN:
+      return '/clinic/dashboard';
+    case UserRole.MASTER_ADMIN:
+      return '/admin/dashboard';
+    case UserRole.PATIENT:
+      return '/patient/dashboard';
+    default:
+      return '/';
+  }
+}
+
 export const Navbar: React.FC<NavbarProps> = ({ onToggleMobileNav }) => {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
+  const [loggingOut, setLoggingOut] = useState(false);
 
   const handleLogout = async () => {
-    await logout();
-    navigate('/login');
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await logout();
+      navigate('/login');
+    } finally {
+      setLoggingOut(false);
+    }
   };
 
   const getRoleBadgeColor = (role?: UserRole) => {
@@ -68,7 +91,7 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleMobileNav }) => {
               <Menu className="w-5 h-5" />
             </button>
           )}
-          <Link to="/" className="min-w-0 hover:opacity-90 transition-opacity">
+          <Link to={getRoleHomePath(user?.role)} className="min-w-0 hover:opacity-90 transition-opacity">
             <AbjaOnLogo variant="navbar" />
           </Link>
         </div>
@@ -100,20 +123,24 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleMobileNav }) => {
                 </div>
               </div>
 
-              <Link
-                to="/dev/progress"
-                className="text-xs font-medium text-slate-600 hover:text-teal-700 hover:bg-teal-50/60 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-teal-300 transition-colors hidden sm:inline-flex items-center space-x-1"
-              >
-                <span>📊 Dev Progress</span>
-              </Link>
+              {user.role === UserRole.MASTER_ADMIN && (
+                <Link
+                  to="/dev/progress"
+                  className="text-xs font-medium text-slate-600 hover:text-teal-700 hover:bg-teal-50/60 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:border-teal-300 transition-colors hidden sm:inline-flex items-center space-x-1"
+                >
+                  <span>📊 Dev Progress</span>
+                </Link>
+              )}
 
               <button
+                type="button"
                 onClick={handleLogout}
-                className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors"
+                disabled={loggingOut}
+                className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs sm:text-sm font-semibold text-rose-600 hover:bg-rose-50 border border-transparent hover:border-rose-200 transition-colors disabled:opacity-50 cursor-pointer"
                 title="Sign Out"
               >
                 <LogOut className="w-4 h-4" />
-                <span className="hidden sm:inline">Logout</span>
+                <span className="hidden sm:inline">{loggingOut ? 'Signing out...' : 'Logout'}</span>
               </button>
             </div>
           ) : (

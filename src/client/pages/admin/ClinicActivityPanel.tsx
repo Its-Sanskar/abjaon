@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../services/api';
+import { ConfirmModal } from '../../components/ui/ConfirmModal';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
 import {
   Building2,
   Search,
@@ -23,6 +25,7 @@ import {
   XCircle,
   RefreshCw,
   UserPlus,
+  X,
 } from 'lucide-react';
 
 function formatDoctorTitle(name?: string): string {
@@ -54,6 +57,13 @@ export const ClinicActivityPanel: React.FC = () => {
 
   const [assignDoctorId, setAssignDoctorId] = useState('');
   const [slotModalDoctor, setSlotModalDoctor] = useState<any>(null);
+  const [slotModalError, setSlotModalError] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<
+    | { kind: 'PAUSE_CLINIC'; clinicId: string; clinicName: string; nextState: boolean }
+    | { kind: 'CANCEL_APT'; appointmentId: string; appointmentNumber: string; patientName: string }
+    | { kind: 'REMOVE_DOCTOR'; clinicId: string; doctorId: string; doctorName: string }
+    | null
+  >(null);
   const [batchSlotForm, setBatchSlotForm] = useState({
     startDate: getTodayIST(),
     days: 5,
@@ -75,7 +85,13 @@ export const ClinicActivityPanel: React.FC = () => {
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // 1. Fetch overall clinic activity directory
-  const { data: activityData, isLoading, refetch, isFetching } = useQuery({
+  const {
+    data: activityData,
+    isLoading,
+    isError: activityError,
+    refetch,
+    isFetching,
+  } = useQuery({
     queryKey: ['admin-clinic-activity'],
     queryFn: async () => {
       const res: any = await api.get('/admin/clinic-activity');
@@ -88,7 +104,12 @@ export const ClinicActivityPanel: React.FC = () => {
   const clinics: any[] = activityData?.clinics || [];
 
   // 2. Fetch drill-down activity for selected clinic
-  const { data: clinicDetailData, isLoading: loadingDetail } = useQuery({
+  const {
+    data: clinicDetailData,
+    isLoading: loadingDetail,
+    isError: detailError,
+    refetch: refetchDetail,
+  } = useQuery({
     queryKey: ['admin-clinic-detail', selectedClinicId],
     queryFn: async () => {
       const res: any = await api.get(`/admin/clinics/${selectedClinicId}/activity`);
@@ -111,7 +132,7 @@ export const ClinicActivityPanel: React.FC = () => {
   });
 
   // 4. Fetch available verified doctors not yet assigned to selected clinic
-  const { data: availableDoctorsData } = useQuery({
+  const { data: availableDoctorsData, isLoading: loadingAvailableDoctors } = useQuery({
     queryKey: ['admin-clinic-available-doctors', selectedClinicId],
     queryFn: async () => {
       const res: any = await api.get('/clinic-operations/available-doctors', {
@@ -121,6 +142,18 @@ export const ClinicActivityPanel: React.FC = () => {
     },
     enabled: Boolean(selectedClinicId),
   });
+
+  useEffect(() => {
+    if (!slotModalDoctor) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !publishBatchSlotsMutation.isPending) {
+        setSlotModalDoctor(null);
+        setSlotModalError(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [slotModalDoctor]);
 
   const selectedClinicDetail = clinicDetailData?.clinic || null;
   const clinicAppointments: any[] = clinicDetailData?.appointments || [];
@@ -309,12 +342,13 @@ export const ClinicActivityPanel: React.FC = () => {
       return res?.data;
     },
     onSuccess: (data) => {
+      setSlotModalError(null);
       setFeedback({ type: 'success', message: data?.message || 'Schedule published.' });
       setSlotModalDoctor(null);
       invalidateAll();
     },
     onError: (err: any) => {
-      setFeedback({ type: 'error', message: err?.message || 'Failed to publish slots.' });
+      setSlotModalError(err?.message || 'Failed to publish slots.');
     },
   });
 
@@ -425,15 +459,17 @@ export const ClinicActivityPanel: React.FC = () => {
                     disabled={toggleClinicStatusMutation.isPending}
                     onClick={() => {
                       const nextState = !selectedClinicDetail.isActive;
-                      if (
-                        nextState ||
-                        window.confirm(
-                          `Pause "${selectedClinicDetail.name}"? Patients will no longer see it for new bookings until reactivated.`
-                        )
-                      ) {
+                      if (nextState) {
                         toggleClinicStatusMutation.mutate({
                           clinicId: selectedClinicDetail.id,
-                          isActive: nextState,
+                          isActive: true,
+                        });
+                      } else {
+                        setConfirmAction({
+                          kind: 'PAUSE_CLINIC',
+                          clinicId: selectedClinicDetail.id,
+                          clinicName: selectedClinicDetail.name,
+                          nextState: false,
                         });
                       }
                     }}
@@ -451,7 +487,12 @@ export const ClinicActivityPanel: React.FC = () => {
             )}
           </div>
 
-          {loadingDetail || !selectedClinicDetail ? (
+          {detailError ? (
+            <QueryErrorBanner
+              message="Could not load clinic telemetry right now."
+              onRetry={() => refetchDetail()}
+            />
+          ) : loadingDetail || !selectedClinicDetail ? (
             <div className="text-xs text-slate-400 py-4">Loading clinic telemetry...</div>
           ) : (
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pt-2 border-t border-slate-100">
@@ -554,7 +595,11 @@ export const ClinicActivityPanel: React.FC = () => {
               </div>
             </div>
 
-            {filteredAppointments.length === 0 ? (
+            {loadingDetail ? (
+              <div className="p-8 text-center text-xs text-slate-400">
+                Loading clinic session bookings...
+              </div>
+            ) : filteredAppointments.length === 0 ? (
               <div className="p-10 text-center text-xs text-slate-500">
                 No session bookings found for this filter.
               </div>
@@ -611,15 +656,14 @@ export const ClinicActivityPanel: React.FC = () => {
                         <button
                           type="button"
                           disabled={cancelAppointmentMutation.isPending}
-                          onClick={() => {
-                            if (
-                              window.confirm(
-                                `Cancel session ${apt.appointmentNumber} for ${apt.patient?.fullName} and release the slot?`
-                              )
-                            ) {
-                              cancelAppointmentMutation.mutate(apt.id);
-                            }
-                          }}
+                          onClick={() =>
+                            setConfirmAction({
+                              kind: 'CANCEL_APT',
+                              appointmentId: apt.id,
+                              appointmentNumber: apt.appointmentNumber,
+                              patientName: apt.patient?.fullName || 'Patient',
+                            })
+                          }
                           className="w-full inline-flex items-center justify-center space-x-1 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-xs cursor-pointer disabled:opacity-50"
                         >
                           <XCircle className="w-3.5 h-3.5" />
@@ -705,15 +749,14 @@ export const ClinicActivityPanel: React.FC = () => {
                               <button
                                 type="button"
                                 disabled={cancelAppointmentMutation.isPending}
-                                onClick={() => {
-                                  if (
-                                    window.confirm(
-                                      `Cancel session ${apt.appointmentNumber} for ${apt.patient?.fullName} and release the slot?`
-                                    )
-                                  ) {
-                                    cancelAppointmentMutation.mutate(apt.id);
-                                  }
-                                }}
+                                onClick={() =>
+                                  setConfirmAction({
+                                    kind: 'CANCEL_APT',
+                                    appointmentId: apt.id,
+                                    appointmentNumber: apt.appointmentNumber,
+                                    patientName: apt.patient?.fullName || 'Patient',
+                                  })
+                                }
                                 className="inline-flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-semibold text-[11px] cursor-pointer disabled:opacity-50"
                               >
                                 <XCircle className="w-3.5 h-3.5" />
@@ -753,7 +796,9 @@ export const ClinicActivityPanel: React.FC = () => {
                   className="w-full sm:w-auto sm:min-w-[240px] px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-teal-500"
                 >
                   <option value="">
-                    {availableDoctors.length === 0
+                    {loadingAvailableDoctors
+                      ? 'Loading verified doctors...'
+                      : availableDoctors.length === 0
                       ? 'All verified doctors assigned'
                       : 'Select verified doctor...'}
                   </option>
@@ -861,18 +906,14 @@ export const ClinicActivityPanel: React.FC = () => {
                         <button
                           type="button"
                           disabled={removeDoctorMutation.isPending}
-                          onClick={() => {
-                            if (
-                              window.confirm(
-                                `Remove ${formatDoctorTitle(doc.fullName)} from this clinic?`
-                              )
-                            ) {
-                              removeDoctorMutation.mutate({
-                                clinicId: selectedClinicId,
-                                doctorId: doc.id,
-                              });
-                            }
-                          }}
+                          onClick={() =>
+                            setConfirmAction({
+                              kind: 'REMOVE_DOCTOR',
+                              clinicId: selectedClinicId,
+                              doctorId: doc.id,
+                              doctorName: formatDoctorTitle(doc.fullName),
+                            })
+                          }
                           className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1078,19 +1119,47 @@ export const ClinicActivityPanel: React.FC = () => {
         {/* Modal: Publish Multi-Day Slots for Selected Doctor */}
         {slotModalDoctor && (
           <div
-            onClick={() => setSlotModalDoctor(null)}
+            onClick={() => {
+              if (!publishBatchSlotsMutation.isPending) {
+                setSlotModalDoctor(null);
+                setSlotModalError(null);
+              }
+            }}
             className="fixed inset-0 z-50 !m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
           >
             <div
               onClick={(e) => e.stopPropagation()}
               className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4"
             >
-              <h3 className="text-lg font-bold text-slate-900">Publish Consultation Schedule</h3>
-              <p className="text-xs text-slate-500">
-                Generate open booking slots for{' '}
-                <strong>{formatDoctorTitle(slotModalDoctor.fullName)}</strong> at{' '}
-                <strong>{selectedClinicDetail?.name}</strong>.
-              </p>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900">Publish Consultation Schedule</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Generate open booking slots for{' '}
+                    <strong>{formatDoctorTitle(slotModalDoctor.fullName)}</strong> at{' '}
+                    <strong>{selectedClinicDetail?.name}</strong>.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={publishBatchSlotsMutation.isPending}
+                  onClick={() => {
+                    setSlotModalDoctor(null);
+                    setSlotModalError(null);
+                  }}
+                  aria-label="Close publish schedule modal"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {slotModalError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center space-x-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+                  <span>{slotModalError}</span>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1099,6 +1168,7 @@ export const ClinicActivityPanel: React.FC = () => {
                   </label>
                   <input
                     type="date"
+                    min={getTodayIST()}
                     value={batchSlotForm.startDate}
                     onChange={(e) =>
                       setBatchSlotForm({ ...batchSlotForm, startDate: e.target.value })
@@ -1179,7 +1249,11 @@ export const ClinicActivityPanel: React.FC = () => {
               <div className="flex justify-end space-x-2 pt-2 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => setSlotModalDoctor(null)}
+                  disabled={publishBatchSlotsMutation.isPending}
+                  onClick={() => {
+                    setSlotModalDoctor(null);
+                    setSlotModalError(null);
+                  }}
                   className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700 cursor-pointer"
                 >
                   Cancel
@@ -1202,6 +1276,54 @@ export const ClinicActivityPanel: React.FC = () => {
             </div>
           </div>
         )}
+        <ConfirmModal
+          isOpen={Boolean(confirmAction)}
+          title={
+            confirmAction?.kind === 'PAUSE_CLINIC'
+              ? 'Pause Partner Clinic?'
+              : confirmAction?.kind === 'CANCEL_APT'
+              ? 'Cancel Booked Session?'
+              : 'Remove Doctor from Clinic?'
+          }
+          message={
+            confirmAction?.kind === 'PAUSE_CLINIC'
+              ? `Pause "${confirmAction.clinicName}"? Patients will no longer see it for new bookings until reactivated.`
+              : confirmAction?.kind === 'CANCEL_APT'
+              ? `Cancel session ${confirmAction.appointmentNumber} for ${confirmAction.patientName} and release the slot?`
+              : `Remove ${confirmAction?.doctorName || 'this doctor'} from this clinic roster?`
+          }
+          confirmLabel={
+            confirmAction?.kind === 'PAUSE_CLINIC'
+              ? 'Pause Clinic'
+              : confirmAction?.kind === 'CANCEL_APT'
+              ? 'Cancel Session'
+              : 'Remove Doctor'
+          }
+          tone="danger"
+          isPending={
+            toggleClinicStatusMutation.isPending ||
+            cancelAppointmentMutation.isPending ||
+            removeDoctorMutation.isPending
+          }
+          onCancel={() => setConfirmAction(null)}
+          onConfirm={() => {
+            if (!confirmAction) return;
+            const onDone = { onSettled: () => setConfirmAction(null) };
+            if (confirmAction.kind === 'PAUSE_CLINIC') {
+              toggleClinicStatusMutation.mutate(
+                { clinicId: confirmAction.clinicId, isActive: confirmAction.nextState },
+                onDone
+              );
+            } else if (confirmAction.kind === 'CANCEL_APT') {
+              cancelAppointmentMutation.mutate(confirmAction.appointmentId, onDone);
+            } else if (confirmAction.kind === 'REMOVE_DOCTOR') {
+              removeDoctorMutation.mutate(
+                { clinicId: confirmAction.clinicId, doctorId: confirmAction.doctorId },
+                onDone
+              );
+            }
+          }}
+        />
       </div>
     );
   }
@@ -1211,6 +1333,13 @@ export const ClinicActivityPanel: React.FC = () => {
   // =========================================================================
   return (
     <div className="space-y-6">
+      {activityError && (
+        <QueryErrorBanner
+          message="Unable to load network clinic activity telemetry."
+          onRetry={() => refetch()}
+        />
+      )}
+
       {feedback && (
         <div
           className={`p-4 rounded-xl border flex items-center justify-between text-xs font-semibold ${
@@ -1439,15 +1568,17 @@ export const ClinicActivityPanel: React.FC = () => {
                     disabled={toggleClinicStatusMutation.isPending}
                     onClick={() => {
                       const nextState = !clinic.isActive;
-                      if (
-                        nextState ||
-                        window.confirm(
-                          `Pause "${clinic.name}"? It will be hidden from patient booking until reactivated.`
-                        )
-                      ) {
+                      if (nextState) {
                         toggleClinicStatusMutation.mutate({
                           clinicId: clinic.id,
-                          isActive: nextState,
+                          isActive: true,
+                        });
+                      } else {
+                        setConfirmAction({
+                          kind: 'PAUSE_CLINIC',
+                          clinicId: clinic.id,
+                          clinicName: clinic.name,
+                          nextState: false,
                         });
                       }
                     }}
@@ -1482,6 +1613,24 @@ export const ClinicActivityPanel: React.FC = () => {
           ))}
         </div>
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(confirmAction && confirmAction.kind === 'PAUSE_CLINIC')}
+        title="Pause Partner Clinic?"
+        message={`Pause "${confirmAction?.kind === 'PAUSE_CLINIC' ? confirmAction.clinicName : ''}"? Patients will no longer see it for new bookings until reactivated.`}
+        confirmLabel="Pause Clinic"
+        tone="danger"
+        isPending={toggleClinicStatusMutation.isPending}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={() => {
+          if (confirmAction?.kind === 'PAUSE_CLINIC') {
+            toggleClinicStatusMutation.mutate(
+              { clinicId: confirmAction.clinicId, isActive: confirmAction.nextState },
+              { onSettled: () => setConfirmAction(null) }
+            );
+          }
+        }}
+      />
     </div>
   );
 };

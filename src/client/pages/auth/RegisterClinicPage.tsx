@@ -69,9 +69,18 @@ export const RegisterClinicPage: React.FC = () => {
             ...prev,
             cityId: prev.cityId || first.id || `name:${first.name}`,
           }));
+        } else {
+          setFormData((prev) => ({
+            ...prev,
+            cityId: prev.cityId || `name:${INDIAN_CITIES[0].name}`,
+          }));
         }
       } catch (e) {
-        // Fallback silently if cities fail to load
+        // Fallback cleanly to built-in regional city list
+        setFormData((prev) => ({
+          ...prev,
+          cityId: prev.cityId || `name:${INDIAN_CITIES[0].name}`,
+        }));
       } finally {
         setLoadingCities(false);
       }
@@ -92,8 +101,16 @@ export const RegisterClinicPage: React.FC = () => {
       setError('Please specify the full clinic physical address.');
       return;
     }
+    if (formData.cityId === 'OTHER' && !formData.customCityName.trim()) {
+      setError('Please enter your city name or pick one from the Regional Hub City dropdown.');
+      return;
+    }
     if (!formData.postalCode.trim()) {
       setError('Postal/PIN code is required.');
+      return;
+    }
+    if (formData.closingTime <= formData.openingTime) {
+      setError('Clinic closing time must be later than opening time.');
       return;
     }
     if (!formData.adminFullName.trim()) {
@@ -131,7 +148,7 @@ export const RegisterClinicPage: React.FC = () => {
       };
 
       if (formData.cityId === 'OTHER') {
-        payload.cityName = formData.customCityName.trim() || 'Regional Center';
+        payload.cityName = formData.customCityName.trim();
       } else if (formData.cityId.startsWith('name:')) {
         payload.cityName = formData.cityId.slice(5);
       } else {
@@ -152,10 +169,14 @@ export const RegisterClinicPage: React.FC = () => {
         });
       }
     } catch (err: any) {
-      setError(
-        err.message ||
-          'Failed to submit clinic partner registration. Please check the details and try again.'
-      );
+      if (err?.details && Array.isArray(err.details) && err.details.length > 0) {
+        setError(err.details.map((d: any) => d.message).join(' • '));
+      } else {
+        setError(
+          err.message ||
+            'Failed to submit clinic partner registration. Please check the details and try again.'
+        );
+      }
     } finally {
       setIsLoading(false);
     }
@@ -300,9 +321,13 @@ export const RegisterClinicPage: React.FC = () => {
                       </label>
                       <select
                         value={formData.cityId}
+                        disabled={loadingCities}
                         onChange={(e) => setFormData({ ...formData, cityId: e.target.value })}
-                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white disabled:opacity-60"
                       >
+                        <option value="" disabled>
+                          Select Regional City
+                        </option>
                         {cities.map((c) => {
                           const val = c.id || `name:${c.name}`;
                           return (
@@ -364,7 +389,7 @@ export const RegisterClinicPage: React.FC = () => {
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
                         Clinic Helpdesk Phone <span className="text-rose-500">*</span>
@@ -383,26 +408,39 @@ export const RegisterClinicPage: React.FC = () => {
 
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Clinic Desk Email <span className="text-slate-400 font-normal">(Optional)</span>
+                      </label>
+                      <input
+                        type="email"
+                        value={formData.clinicEmail}
+                        onChange={(e) =>
+                          setFormData({ ...formData, clinicEmail: e.target.value })
+                        }
+                        placeholder="desk@clinicname.com"
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
                         Operating Hours
                       </label>
                       <div className="grid grid-cols-2 gap-2">
                         <input
-                          type="text"
+                          type="time"
                           value={formData.openingTime}
                           onChange={(e) =>
                             setFormData({ ...formData, openingTime: e.target.value })
                           }
-                          placeholder="08:00"
-                          className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-center focus:outline-none"
+                          className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-center focus:outline-none focus:ring-2 focus:ring-teal-500"
                         />
                         <input
-                          type="text"
+                          type="time"
                           value={formData.closingTime}
                           onChange={(e) =>
                             setFormData({ ...formData, closingTime: e.target.value })
                           }
-                          placeholder="20:00"
-                          className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-center focus:outline-none"
+                          className="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-center focus:outline-none focus:ring-2 focus:ring-teal-500"
                         />
                       </div>
                     </div>

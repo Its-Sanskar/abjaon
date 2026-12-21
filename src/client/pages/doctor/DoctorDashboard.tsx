@@ -4,6 +4,8 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../services/api';
 import { DoctorConsultationRoom } from './DoctorConsultationRoom';
 import { VideoRoomGrant } from '../../components/consultation/TeleConsultVideoRoom';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
+import { formatAppointmentDateLabel } from '../../utils/date';
 import {
   Stethoscope,
   Video,
@@ -18,10 +20,11 @@ export const DoctorDashboard: React.FC = () => {
   const queryClient = useQueryClient();
   const [activeAppointment, setActiveAppointment] = useState<any>(null);
   const [activeTokenData, setActiveTokenData] = useState<VideoRoomGrant | null>(null);
+  const [connectingAppointmentId, setConnectingAppointmentId] = useState<string | null>(null);
   const [consultError, setConsultError] = useState<string | null>(null);
   const [consultSuccess, setConsultSuccess] = useState<string | null>(null);
 
-  const { data: queueData, isLoading } = useQuery({
+  const { data: queueData, isLoading, isError, refetch } = useQuery({
     queryKey: ['doctor-queue'],
     queryFn: async () => {
       const res: any = await api.get('/doctors/queue');
@@ -46,21 +49,34 @@ export const DoctorDashboard: React.FC = () => {
 
   const startConsultMutation = useMutation({
     mutationFn: async (appointmentId: string) => {
+      setConnectingAppointmentId(appointmentId);
       const res: any = await api.post(`/consultations/${appointmentId}/token`);
       return res?.data;
     },
-    onSuccess: (data, appointmentId) => {
+    onSuccess: async (data, appointmentId) => {
       setConsultError(null);
       setConsultSuccess(null);
-      const target = [...waitingQueue, ...upcomingBooked].find((a) => a.id === appointmentId);
+      let target = [...waitingQueue, ...upcomingBooked].find((a) => a.id === appointmentId);
+      if (!target) {
+        const fresh = await refetch();
+        const freshData = fresh.data;
+        target = [...(freshData?.waitingQueue || []), ...(freshData?.upcomingBooked || [])].find(
+          (a) => a.id === appointmentId
+        );
+      }
       if (target) {
         setActiveTokenData(data || null);
         setActiveAppointment(target);
+      } else {
+        setConsultError('Appointment state changed. Queue refreshed — please try again.');
       }
       queryClient.invalidateQueries({ queryKey: ['doctor-queue'] });
     },
     onError: (err: any) => {
       setConsultError(err?.message || 'Unable to start video consultation.');
+    },
+    onSettled: () => {
+      setConnectingAppointmentId(null);
     },
   });
 
@@ -72,11 +88,13 @@ export const DoctorDashboard: React.FC = () => {
         onExit={() => {
           setActiveAppointment(null);
           setActiveTokenData(null);
+          queryClient.invalidateQueries({ queryKey: ['doctor-queue'] });
         }}
         onFinalized={(msg) => {
           setActiveAppointment(null);
           setActiveTokenData(null);
           setConsultSuccess(msg);
+          queryClient.invalidateQueries({ queryKey: ['doctor-queue'] });
         }}
       />
     );
@@ -102,6 +120,13 @@ export const DoctorDashboard: React.FC = () => {
           <ArrowRight className="w-3.5 h-3.5" />
         </Link>
       </div>
+
+      {isError && (
+        <QueryErrorBanner
+          message="Could not refresh doctor consultation queue. Check your connection and retry."
+          onRetry={() => refetch()}
+        />
+      )}
 
       {consultSuccess && (
         <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center justify-between">
@@ -197,11 +222,11 @@ export const DoctorDashboard: React.FC = () => {
             <button
               type="button"
               onClick={() => startConsultMutation.mutate(waitingQueue[0].id)}
-              disabled={startConsultMutation.isPending}
+              disabled={connectingAppointmentId === waitingQueue[0].id}
               className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold inline-flex items-center space-x-1.5 shadow-sm cursor-pointer whitespace-nowrap disabled:opacity-50"
             >
               <Video className="w-3.5 h-3.5" />
-              <span>{startConsultMutation.isPending ? 'Connecting...' : 'Start Call'}</span>
+              <span>{connectingAppointmentId === waitingQueue[0].id ? 'Connecting...' : 'Start Call'}</span>
             </button>
           </div>
         </div>
@@ -256,8 +281,13 @@ export const DoctorDashboard: React.FC = () => {
                       {apt.clinic?.name}
                       {apt.clinic?.city?.name ? ` (${apt.clinic.city.name})` : ''}
                     </div>
-                    <div className="font-semibold text-slate-700 tabular-nums">
-                      {apt.slot?.slotDate} • {apt.slot?.startTime} - {apt.slot?.endTime}
+                    <div className="font-semibold text-slate-700 tabular-nums flex items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold uppercase">
+                        {formatAppointmentDateLabel(apt.slot?.slotDate)}
+                      </span>
+                      <span>
+                        {apt.slot?.slotDate} • {apt.slot?.startTime} - {apt.slot?.endTime}
+                      </span>
                     </div>
                   </div>
 
@@ -274,11 +304,11 @@ export const DoctorDashboard: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => startConsultMutation.mutate(apt.id)}
-                    disabled={startConsultMutation.isPending}
+                    disabled={connectingAppointmentId === apt.id}
                     className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-semibold text-xs inline-flex items-center space-x-1.5 shadow-sm cursor-pointer whitespace-nowrap disabled:opacity-50"
                   >
                     <Video className="w-4 h-4" />
-                    <span>{startConsultMutation.isPending ? 'Starting...' : 'Start Video Call'}</span>
+                    <span>{connectingAppointmentId === apt.id ? 'Starting...' : 'Start Video Call'}</span>
                   </button>
                 </div>
               </div>

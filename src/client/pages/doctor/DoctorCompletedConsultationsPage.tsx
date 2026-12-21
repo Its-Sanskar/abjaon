@@ -1,8 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
 import {
   FileText,
   Search,
@@ -54,13 +55,22 @@ export const DoctorCompletedConsultationsPage: React.FC = () => {
       }
       window.open(signedUrl, '_blank', 'noopener,noreferrer');
     } catch (err: any) {
-      setReportError(err?.response?.data?.error?.message || 'Failed to open diagnostic report.');
+      setReportError(err?.message || 'Failed to open diagnostic report.');
     } finally {
       setDownloadingReportId(null);
     }
   };
 
-  const { data, isLoading } = useQuery({
+  useEffect(() => {
+    if (!printRxRecord) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPrintRxRecord(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [printRxRecord]);
+
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['doctor-completed-history'],
     queryFn: async () => {
       const res: any = await api.get('/doctors/consultations/history');
@@ -123,7 +133,7 @@ export const DoctorCompletedConsultationsPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6">
+    <div className={printRxRecord ? 'space-y-6 print:hidden' : 'space-y-6'}>
       {/* Header */}
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Completed Consultations & Rx History</h1>
@@ -131,6 +141,27 @@ export const DoctorCompletedConsultationsPage: React.FC = () => {
           Review finalized patient encounters, recorded clinical diagnoses, issued electronic prescriptions, and diagnostic orders.
         </p>
       </div>
+
+      {isError && (
+        <QueryErrorBanner
+          message="Could not load completed consultations right now."
+          onRetry={() => refetch()}
+        />
+      )}
+
+      {reportError && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-2">
+          <span>{reportError}</span>
+          <button
+            type="button"
+            onClick={() => setReportError(null)}
+            className="p-1 rounded hover:bg-rose-100 cursor-pointer"
+            aria-label="Dismiss report error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -184,8 +215,14 @@ export const DoctorCompletedConsultationsPage: React.FC = () => {
           {(
             [
               { key: 'ALL', label: `All (${history.length})` },
-              { key: 'DIAGNOSTICS_PENDING', label: 'Diagnostics Pending' },
-              { key: 'COMPLETED', label: 'Completed' },
+              {
+                key: 'DIAGNOSTICS_PENDING',
+                label: `Lab Follow-Ups (${history.filter((i) => i.status === 'DIAGNOSTICS_PENDING' || i.status === 'REPORT_UPLOADED').length})`,
+              },
+              {
+                key: 'COMPLETED',
+                label: `Completed (${history.filter((i) => i.status === 'COMPLETED' || i.status === 'CONSULTATION_COMPLETED').length})`,
+              },
             ] as const
           ).map((tab) => (
             <button
@@ -528,11 +565,6 @@ export const DoctorCompletedConsultationsPage: React.FC = () => {
                             </div>
                           ))}
                         </div>
-                        {reportError && (
-                          <div className="text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2">
-                            {reportError}
-                          </div>
-                        )}
                       </div>
                     )}
                   </div>

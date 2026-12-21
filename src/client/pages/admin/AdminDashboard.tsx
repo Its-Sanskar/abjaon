@@ -3,6 +3,8 @@ import { useLocation } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../../services/api';
 import { ClinicActivityPanel } from './ClinicActivityPanel';
+import { ConfirmModal } from '../../components/ui/ConfirmModal';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
 import {
   Shield,
   Building2,
@@ -19,6 +21,7 @@ import {
   Loader2,
   AlertCircle,
   UserCheck,
+  Search,
 } from 'lucide-react';
 
 export const AdminDashboard: React.FC = () => {
@@ -31,12 +34,22 @@ export const AdminDashboard: React.FC = () => {
   const [pendingCategory, setPendingCategory] = useState<'ALL' | 'CLINICS' | 'DOCTORS'>('ALL');
   const [clinicSubTab, setClinicSubTab] = useState<'PENDING' | 'APPROVED'>('PENDING');
   const [doctorSubTab, setDoctorSubTab] = useState<'PENDING' | 'APPROVED'>('PENDING');
+  const [auditSearch, setAuditSearch] = useState('');
+  const [rejectTarget, setRejectTarget] = useState<{
+    kind: 'CLINIC' | 'DOCTOR';
+    id: string;
+    name: string;
+  } | null>(null);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(
     null
   );
 
-  const { data: analyticsData } = useQuery({
+  const {
+    data: analyticsData,
+    isError: analyticsError,
+    refetch: refetchAnalytics,
+  } = useQuery({
     queryKey: ['admin-analytics'],
     queryFn: async () => {
       const res: any = await api.get('/admin/analytics');
@@ -44,7 +57,12 @@ export const AdminDashboard: React.FC = () => {
     },
   });
 
-  const { data: auditLogsData } = useQuery({
+  const {
+    data: auditLogsData,
+    isLoading: loadingAuditLogs,
+    isError: auditLogsError,
+    refetch: refetchAuditLogs,
+  } = useQuery({
     queryKey: ['admin-audit-logs'],
     queryFn: async () => {
       const res: any = await api.get('/admin/audit-logs');
@@ -52,7 +70,12 @@ export const AdminDashboard: React.FC = () => {
     },
   });
 
-  const { data: pendingClinicsData, isLoading: loadingPending } = useQuery({
+  const {
+    data: pendingClinicsData,
+    isLoading: loadingPending,
+    isError: pendingClinicsError,
+    refetch: refetchPendingClinics,
+  } = useQuery({
     queryKey: ['admin-pending-clinics'],
     queryFn: async () => {
       const res: any = await api.get('/admin/pending-clinics');
@@ -61,7 +84,12 @@ export const AdminDashboard: React.FC = () => {
     refetchInterval: 6000,
   });
 
-  const { data: pendingDoctorsData, isLoading: loadingPendingDoctors } = useQuery({
+  const {
+    data: pendingDoctorsData,
+    isLoading: loadingPendingDoctors,
+    isError: pendingDoctorsError,
+    refetch: refetchPendingDoctors,
+  } = useQuery({
     queryKey: ['admin-pending-doctors'],
     queryFn: async () => {
       const res: any = await api.get('/admin/pending-doctors');
@@ -70,7 +98,12 @@ export const AdminDashboard: React.FC = () => {
     refetchInterval: 6000,
   });
 
-  const { data: approvedClinicsData, isLoading: loadingApprovedClinics } = useQuery({
+  const {
+    data: approvedClinicsData,
+    isLoading: loadingApprovedClinics,
+    isError: approvedClinicsError,
+    refetch: refetchApprovedClinics,
+  } = useQuery({
     queryKey: ['admin-approved-clinics'],
     queryFn: async () => {
       const res: any = await api.get('/admin/approved-clinics');
@@ -79,7 +112,12 @@ export const AdminDashboard: React.FC = () => {
     refetchInterval: 10000,
   });
 
-  const { data: approvedDoctorsData, isLoading: loadingApprovedDoctors } = useQuery({
+  const {
+    data: approvedDoctorsData,
+    isLoading: loadingApprovedDoctors,
+    isError: approvedDoctorsError,
+    refetch: refetchApprovedDoctors,
+  } = useQuery({
     queryKey: ['admin-approved-doctors'],
     queryFn: async () => {
       const res: any = await api.get('/admin/approved-doctors');
@@ -91,6 +129,14 @@ export const AdminDashboard: React.FC = () => {
   const overall = analyticsData?.overall || {};
   const cities: any[] = analyticsData?.cities || [];
   const auditLogs: any[] = auditLogsData || [];
+  const filteredAuditLogs = auditSearch.trim()
+    ? auditLogs.filter((log) => {
+        const q = auditSearch.trim().toLowerCase();
+        return `${log.actorEmail || ''} ${log.actorRole || ''} ${log.actionType || ''} ${log.resourceType || ''} ${log.description || ''}`
+          .toLowerCase()
+          .includes(q);
+      })
+    : auditLogs;
   const pendingClinics: any[] = pendingClinicsData || [];
   const pendingDoctors: any[] = pendingDoctorsData || [];
   const approvedClinics: any[] = approvedClinicsData || [];
@@ -109,6 +155,7 @@ export const AdminDashboard: React.FC = () => {
       });
       queryClient.invalidateQueries({ queryKey: ['admin-pending-clinics'] });
       queryClient.invalidateQueries({ queryKey: ['admin-approved-clinics'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-clinic-activity'] });
       queryClient.invalidateQueries({ queryKey: ['admin-analytics'] });
       queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] });
     } catch (err: any) {
@@ -121,28 +168,41 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const handleReject = async (clinicId: string, clinicName: string) => {
-    if (!window.confirm(`Are you sure you want to reject the application for "${clinicName}"?`)) {
-      return;
-    }
-    setActionLoading(clinicId);
+  const executeReject = async (target: { kind: 'CLINIC' | 'DOCTOR'; id: string; name: string }) => {
+    setActionLoading(target.id);
     setFeedback(null);
     try {
-      const res: any = await api.post(`/admin/clinics/${clinicId}/reject`);
-      setFeedback({
-        type: 'success',
-        message: res?.data?.message || `Partner application for "${clinicName}" rejected.`,
-      });
-      queryClient.invalidateQueries({ queryKey: ['admin-pending-clinics'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] });
+      if (target.kind === 'CLINIC') {
+        const res: any = await api.post(`/admin/clinics/${target.id}/reject`);
+        setFeedback({
+          type: 'success',
+          message: res?.data?.message || `Partner application for "${target.name}" rejected.`,
+        });
+        queryClient.invalidateQueries({ queryKey: ['admin-pending-clinics'] });
+        queryClient.invalidateQueries({ queryKey: ['admin-clinic-activity'] });
+        queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] });
+      } else {
+        const res: any = await api.post(`/admin/doctors/${target.id}/reject`);
+        setFeedback({
+          type: 'success',
+          message: res?.data?.message || `Application for "Dr. ${target.name}" rejected.`,
+        });
+        queryClient.invalidateQueries({ queryKey: ['admin-pending-doctors'] });
+        queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] });
+      }
     } catch (err: any) {
       setFeedback({
         type: 'error',
-        message: err.message || 'Failed to reject clinic application.',
+        message: err.message || `Failed to reject ${target.kind.toLowerCase()} application.`,
       });
     } finally {
       setActionLoading(null);
+      setRejectTarget(null);
     }
+  };
+
+  const handleReject = (clinicId: string, clinicName: string) => {
+    setRejectTarget({ kind: 'CLINIC', id: clinicId, name: clinicName });
   };
 
   const handleApproveDoctor = async (doctorId: string, doctorName: string) => {
@@ -158,6 +218,7 @@ export const AdminDashboard: React.FC = () => {
       });
       queryClient.invalidateQueries({ queryKey: ['admin-pending-doctors'] });
       queryClient.invalidateQueries({ queryKey: ['admin-approved-doctors'] });
+      queryClient.invalidateQueries({ queryKey: ['admin-clinic-activity'] });
       queryClient.invalidateQueries({ queryKey: ['admin-analytics'] });
       queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] });
     } catch (err: any) {
@@ -170,28 +231,8 @@ export const AdminDashboard: React.FC = () => {
     }
   };
 
-  const handleRejectDoctor = async (doctorId: string, doctorName: string) => {
-    if (!window.confirm(`Are you sure you want to reject the application for Dr. ${doctorName}?`)) {
-      return;
-    }
-    setActionLoading(doctorId);
-    setFeedback(null);
-    try {
-      const res: any = await api.post(`/admin/doctors/${doctorId}/reject`);
-      setFeedback({
-        type: 'success',
-        message: res?.data?.message || `Application for "Dr. ${doctorName}" rejected.`,
-      });
-      queryClient.invalidateQueries({ queryKey: ['admin-pending-doctors'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-audit-logs'] });
-    } catch (err: any) {
-      setFeedback({
-        type: 'error',
-        message: err.message || 'Failed to reject doctor application.',
-      });
-    } finally {
-      setActionLoading(null);
-    }
+  const handleRejectDoctor = (doctorId: string, doctorName: string) => {
+    setRejectTarget({ kind: 'DOCTOR', id: doctorId, name: doctorName });
   };
 
   return (
@@ -217,6 +258,25 @@ export const AdminDashboard: React.FC = () => {
             : 'Central network administration, regional hub performance, and clinical encounter metrics.'}
         </p>
       </div>
+
+      {(analyticsError ||
+        auditLogsError ||
+        pendingClinicsError ||
+        pendingDoctorsError ||
+        approvedClinicsError ||
+        approvedDoctorsError) && (
+        <QueryErrorBanner
+          message="Some admin telemetry failed to refresh."
+          onRetry={() => {
+            if (analyticsError) refetchAnalytics();
+            if (auditLogsError) refetchAuditLogs();
+            if (pendingClinicsError) refetchPendingClinics();
+            if (pendingDoctorsError) refetchPendingDoctors();
+            if (approvedClinicsError) refetchApprovedClinics();
+            if (approvedDoctorsError) refetchApprovedDoctors();
+          }}
+        />
+      )}
 
       {/* Global Feedback Banner */}
       {feedback && (
@@ -979,14 +1039,28 @@ export const AdminDashboard: React.FC = () => {
                 Healthcare Security &amp; Activity Audit Log
               </h2>
             </div>
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 whitespace-nowrap">
-              Immutable Audit Trail
-            </span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="Filter logs by actor, action, details..."
+                  className="pl-8 pr-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-purple-500 focus:outline-none w-56"
+                />
+              </div>
+              <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 whitespace-nowrap">
+                Immutable Audit Trail
+              </span>
+            </div>
           </div>
 
-          {auditLogs.length === 0 ? (
+          {loadingAuditLogs ? (
+            <div className="p-10 text-center text-xs text-slate-400">Loading security audit trail...</div>
+          ) : filteredAuditLogs.length === 0 ? (
             <div className="p-10 text-center text-xs text-slate-500">
-              No security audit entries recorded yet.
+              {auditSearch ? `No audit entries match "${auditSearch}".` : 'No security audit entries recorded yet.'}
             </div>
           ) : (
             <div className="overflow-x-auto max-h-[700px]">
@@ -1001,7 +1075,7 @@ export const AdminDashboard: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-slate-700">
-                  {auditLogs.map((log) => (
+                  {filteredAuditLogs.map((log) => (
                     <tr key={log.id} className="hover:bg-slate-50/80">
                       <td className="p-3 pl-5 font-mono text-[11px] text-slate-500 whitespace-nowrap tabular-nums">
                         {new Date(log.createdAt).toLocaleString()}
@@ -1025,6 +1099,24 @@ export const AdminDashboard: React.FC = () => {
           )}
         </div>
       )}
+      <ConfirmModal
+        isOpen={Boolean(rejectTarget)}
+        title={
+          rejectTarget?.kind === 'CLINIC'
+            ? 'Reject Clinic Partner Application?'
+            : 'Reject Doctor Registration?'
+        }
+        message={`Are you sure you want to reject and suspend ${
+          rejectTarget?.kind === 'DOCTOR' ? `Dr. ${rejectTarget?.name}` : `"${rejectTarget?.name}"`
+        }? They will no longer appear in Pending Approvals and cannot log in unless re-activated.`}
+        confirmLabel="Confirm Reject"
+        tone="danger"
+        isPending={Boolean(rejectTarget && actionLoading === rejectTarget.id)}
+        onCancel={() => setRejectTarget(null)}
+        onConfirm={() => {
+          if (rejectTarget) executeReject(rejectTarget);
+        }}
+      />
     </div>
   );
 };

@@ -4,6 +4,8 @@ import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { INDIAN_CITIES } from '../../../shared/indian-cities';
 import { Gender } from '../../../shared/enums';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
+import { AccountSecurityCard } from '../../components/profile/AccountSecurityCard';
 import {
   User,
   Phone,
@@ -52,7 +54,7 @@ export const PatientProfilePage: React.FC = () => {
     null
   );
 
-  const { data: profileData, isLoading } = useQuery({
+  const { data: profileData, isLoading, isError, refetch } = useQuery({
     queryKey: ['patient-profile'],
     queryFn: async () => {
       const res: any = await api.get('/patients/profile');
@@ -79,13 +81,19 @@ export const PatientProfilePage: React.FC = () => {
     if (!profileData) return;
 
     let resolvedCityValue = '';
+    let resolvedCustomCityName = '';
     if (profileData.cityId) {
       resolvedCityValue = profileData.cityId;
     } else if (profileData.cityName) {
       const matched = cities.find(
         (c) => c.name.toLowerCase() === String(profileData.cityName).toLowerCase()
       );
-      resolvedCityValue = matched ? matched.id || `name:${matched.name}` : '';
+      if (matched) {
+        resolvedCityValue = matched.id || `name:${matched.name}`;
+      } else {
+        resolvedCityValue = 'OTHER';
+        resolvedCustomCityName = String(profileData.cityName);
+      }
     }
 
     setForm({
@@ -95,7 +103,7 @@ export const PatientProfilePage: React.FC = () => {
       dateOfBirth: profileData.dateOfBirth || '',
       gender: (profileData.gender as Gender) || Gender.MALE,
       cityValue: resolvedCityValue,
-      customCityName: '',
+      customCityName: resolvedCustomCityName,
       address: profileData.address || '',
       emergencyContact: profileData.emergencyContact || '',
       bloodGroup: profileData.bloodGroup || '',
@@ -118,6 +126,8 @@ export const PatientProfilePage: React.FC = () => {
         message: 'Your profile and medical information have been updated.',
       });
       queryClient.invalidateQueries({ queryKey: ['patient-profile'] });
+      queryClient.invalidateQueries({ queryKey: ['clinics-search'] });
+      queryClient.invalidateQueries({ queryKey: ['clinics-booking-all'] });
       await refreshUserContext();
     },
     onError: (err: any) => {
@@ -237,6 +247,13 @@ export const PatientProfilePage: React.FC = () => {
         </div>
       </div>
 
+      {isError && (
+        <QueryErrorBanner
+          message="Unable to load your profile information. Refresh or retry before making edits."
+          onRetry={() => refetch()}
+        />
+      )}
+
       {/* Feedback Banner */}
       {feedback && (
         <div
@@ -333,6 +350,7 @@ export const PatientProfilePage: React.FC = () => {
                 <Calendar className="w-4 h-4 text-slate-400 absolute left-3.5 top-3 pointer-events-none" />
                 <input
                   type="date"
+                  max={new Date().toLocaleDateString('en-CA')}
                   value={form.dateOfBirth}
                   onChange={(e) => setForm({ ...form, dateOfBirth: e.target.value })}
                   className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-teal-500 focus:bg-white"
@@ -606,6 +624,8 @@ export const PatientProfilePage: React.FC = () => {
           </button>
         </div>
       </form>
+
+      <AccountSecurityCard />
     </div>
   );
 };

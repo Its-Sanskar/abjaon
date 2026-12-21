@@ -3,13 +3,15 @@ import { useAuth } from '../../context/AuthContext';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import api from '../../services/api';
-import { Calendar, Search, FileText, ArrowRight, Clock, MapPin, Stethoscope, CheckCircle2, ClipboardList, Pill } from 'lucide-react';
+import { Calendar, Search, FileText, ArrowRight, Clock, MapPin, Stethoscope, CheckCircle2, ClipboardList, Pill, Video } from 'lucide-react';
 import { AppointmentStatus } from '../../../shared/enums';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
+import { formatAppointmentDateLabel, getClinicTodayDate } from '../../utils/date';
 
 export const PatientDashboard: React.FC = () => {
   const { user } = useAuth();
 
-  const { data: appointmentsData, isLoading: loadingAppointments } = useQuery({
+  const { data: appointmentsData, isLoading: loadingAppointments, isError: appointmentsError, refetch: refetchAppointments } = useQuery({
     queryKey: ['my-appointments'],
     queryFn: async () => {
       const res: any = await api.get('/appointments/my');
@@ -18,6 +20,7 @@ export const PatientDashboard: React.FC = () => {
   });
 
   const appointments: any[] = appointmentsData || [];
+  const todayStr = getClinicTodayDate();
   const upcomingStatuses = new Set<string>([
     AppointmentStatus.BOOKED,
     AppointmentStatus.CONFIRMED,
@@ -33,7 +36,13 @@ export const PatientDashboard: React.FC = () => {
     AppointmentStatus.REPORT_UPLOADED,
   ]);
 
-  const upcomingAppointments = appointments.filter((a) => upcomingStatuses.has(a.status));
+  const upcomingAppointments = appointments
+    .filter((a) => upcomingStatuses.has(a.status))
+    .sort((a, b) => {
+      const dateCmp = String(a.slot?.slotDate || '').localeCompare(String(b.slot?.slotDate || ''));
+      if (dateCmp !== 0) return dateCmp;
+      return String(a.slot?.startTime || '').localeCompare(String(b.slot?.startTime || ''));
+    });
   const nextAppointment = upcomingAppointments[0];
   const latestDiagnosticsFollowUp = appointments.find((a) =>
     postConsultPendingStatuses.has(a.status)
@@ -129,10 +138,18 @@ export const PatientDashboard: React.FC = () => {
         </div>
       )}
 
+      {/* Error Banner */}
+      {appointmentsError && (
+        <QueryErrorBanner
+          message="Could not load your appointments right now."
+          onRetry={() => refetchAppointments()}
+        />
+      )}
+
       {/* Next Upcoming Appointment Highlight */}
-      {!loadingAppointments && nextAppointment && (
-        <div className="bg-white rounded-2xl p-5 border border-teal-200/80 shadow-card">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3 mb-4">
+      {!loadingAppointments && !appointmentsError && nextAppointment && (
+        <div className="bg-white rounded-2xl p-5 border border-teal-200/80 shadow-card space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div className="flex items-center space-x-2">
               <span className="w-2.5 h-2.5 rounded-full bg-teal-500 animate-ping flex-shrink-0" />
               <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider">Next Upcoming Appointment</h2>
@@ -160,7 +177,11 @@ export const PatientDashboard: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <div className="text-xs text-slate-500">Doctor / Specialist</div>
-                <div className="font-bold text-slate-900 text-sm break-words">{nextAppointment.doctor?.fullName}</div>
+                <div className="font-bold text-slate-900 text-sm break-words">
+                  {/^dr\.?\s/i.test(nextAppointment.doctor?.fullName || '')
+                    ? nextAppointment.doctor?.fullName
+                    : `Dr. ${nextAppointment.doctor?.fullName || 'Specialist'}`}
+                </div>
                 <div className="text-xs text-slate-600 mt-0.5 break-words">{nextAppointment.doctor?.specialization}</div>
               </div>
             </div>
@@ -171,10 +192,37 @@ export const PatientDashboard: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <div className="text-xs text-slate-500">Date &amp; Slot</div>
-                <div className="font-bold text-slate-900 text-sm tabular-nums">{nextAppointment.slot?.slotDate}</div>
+                <div className="font-bold text-slate-900 text-sm tabular-nums flex items-center gap-1.5">
+                  <span>{formatAppointmentDateLabel(nextAppointment.slot?.slotDate, todayStr)}</span>
+                  <span className="text-xs font-normal text-slate-400">({nextAppointment.slot?.slotDate})</span>
+                </div>
                 <div className="text-xs text-slate-600 mt-0.5 tabular-nums">{nextAppointment.slot?.startTime} - {nextAppointment.slot?.endTime}</div>
               </div>
             </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-slate-500">
+              Appointment Ref: <span className="font-mono font-bold text-slate-700">{nextAppointment.appointmentNumber}</span>
+            </span>
+            <Link
+              to="/patient/appointments"
+              className={`inline-flex items-center space-x-1.5 px-4 py-2 rounded-xl text-xs font-semibold shadow-sm transition-colors ${
+                nextAppointment.status === AppointmentStatus.DOCTOR_CONNECTED ||
+                nextAppointment.status === AppointmentStatus.CONSULTATION_STARTED
+                  ? 'bg-purple-600 hover:bg-purple-700 text-white'
+                  : 'bg-teal-600 hover:bg-teal-700 text-white'
+              }`}
+            >
+              <Video className="w-3.5 h-3.5" />
+              <span>
+                {nextAppointment.status === AppointmentStatus.DOCTOR_CONNECTED ||
+                nextAppointment.status === AppointmentStatus.CONSULTATION_STARTED
+                  ? 'Join Live Video Call'
+                  : 'Manage Visit & Video Room'}
+              </span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
         </div>
       )}
@@ -258,7 +306,7 @@ export const PatientDashboard: React.FC = () => {
       )}
 
       {/* Helpful Empty State when no active appointments or pending follow-ups */}
-      {!loadingAppointments && !nextAppointment && !latestDiagnosticsFollowUp && (
+      {!loadingAppointments && !appointmentsError && !nextAppointment && !latestDiagnosticsFollowUp && (
         <div className="bg-white rounded-2xl p-6 border border-slate-200/80 shadow-card flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start space-x-3.5">
             <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center flex-shrink-0">

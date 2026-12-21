@@ -4,6 +4,7 @@ import { sendSuccess, sendError } from '../../utils/response.util.js';
 import { authenticate } from '../../middlewares/auth.middleware.js';
 import { RequestWithId } from '../../middlewares/request-logger.js';
 import { z } from 'zod';
+import { Gender } from '../../../shared/enums.js';
 import { authService } from '../auth/auth.service.js';
 
 export const patientRoutes = Router();
@@ -14,7 +15,7 @@ const updateProfileSchema = z.object({
   cityId: z.string().optional().nullable().or(z.literal('')),
   cityName: z.string().optional().nullable().or(z.literal('')),
   dateOfBirth: z.string().optional().nullable(),
-  gender: z.string().optional().nullable(),
+  gender: z.nativeEnum(Gender).optional().nullable().or(z.literal('')),
   address: z.string().optional().nullable(),
   emergencyContact: z.string().optional().nullable(),
   bloodGroup: z.string().optional().nullable(),
@@ -110,7 +111,7 @@ patientRoutes.put('/profile', authenticate, async (req: RequestWithId, res: Resp
         ...(validated.fullName ? { fullName: validated.fullName.trim() } : {}),
         ...(resolvedCityId !== undefined ? { cityId: resolvedCityId } : {}),
         ...(validated.dateOfBirth !== undefined ? { dateOfBirth: validated.dateOfBirth } : {}),
-        ...(validated.gender !== undefined ? { gender: (validated.gender || null) as any } : {}),
+        ...(validated.gender !== undefined ? { gender: validated.gender ? (validated.gender as Gender) : null } : {}),
         ...(validated.address !== undefined ? { address: validated.address } : {}),
         ...(validated.emergencyContact !== undefined ? { emergencyContact: validated.emergencyContact } : {}),
         ...(validated.bloodGroup !== undefined ? { bloodGroup: validated.bloodGroup || null } : {}),

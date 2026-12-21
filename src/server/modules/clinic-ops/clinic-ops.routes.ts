@@ -4,10 +4,10 @@ import { sendSuccess, sendError } from '../../utils/response.util.js';
 import { authenticate } from '../../middlewares/auth.middleware.js';
 import { requireRole } from '../../middlewares/authz.middleware.js';
 import { RequestWithId } from '../../middlewares/request-logger.js';
-import { UserRole, AppointmentStatus } from '../../../shared/enums.js';
+import { UserRole, AppointmentStatus, Gender } from '../../../shared/enums.js';
 import { z } from 'zod';
 import { hashPassword } from '../../utils/password.util.js';
-import { getClinicTodayDateString } from '../../utils/date-time.util.js';
+import { getClinicTodayDateString, isSlotInFuture } from '../../utils/date-time.util.js';
 import { authService } from '../auth/auth.service.js';
 import { registerDoctorSchema } from '../auth/auth.schemas.js';
 
@@ -48,7 +48,7 @@ const walkInPatientSchema = z.object({
   phone: z.string().min(10, 'Phone must be at least 10 digits'),
   fullName: z.string().min(2, 'Full name is required'),
   age: z.number().int().positive().optional().nullable(),
-  gender: z.string().optional().nullable(),
+  gender: z.nativeEnum(Gender).optional().nullable(),
   address: z.string().optional().nullable(),
   emergencyContact: z.string().optional().nullable(),
   cityId: z.string().optional().nullable(),
@@ -57,14 +57,28 @@ const walkInPatientSchema = z.object({
 // POST /api/v1/clinic-operations/walk-in (On-Site Walk-In Patient Registration)
 clinicOpsRoutes.post('/walk-in', async (req: RequestWithId, res: Response, next: NextFunction) => {
   try {
-    const validated = walkInPatientSchema.parse(req.body);
-    const { clinicId, userId, role } = req.user!;
+    const scope = resolveClinicScope(req);
+    if (scope.error) {
+      return sendError(res, scope.error.code, scope.error.message, scope.error.status);
+    }
 
-    // 1. Check if patient with this phone already exists to avoid duplicates
+    const validated = walkInPatientSchema.parse(req.body);
+    const { userId, role } = req.user!;
+
+    // 1. Check if user with this phone already exists to avoid duplicates / role collisions
     const existingUser = await prisma.user.findUnique({
       where: { phone: validated.phone },
       include: { patient: true },
     });
+
+    if (existingUser && !existingUser.patient) {
+      return sendError(
+        res,
+        'ACCOUNT_ROLE_CONFLICT',
+        'This phone number is already linked to a staff, doctor, or admin account. Please enter the patient\'s own phone number.',
+        409
+      );
+    }
 
     let patient;
     let isExisting = false;
@@ -73,41 +87,45 @@ clinicOpsRoutes.post('/walk-in', async (req: RequestWithId, res: Response, next:
       patient = existingUser.patient;
       isExisting = true;
     } else {
-      // Create new user + patient profile
+      // Create new user + patient profile atomically
       const defaultPasswordHash = await hashPassword('WalkInPass123!');
-      const newUser = await prisma.user.create({
-        data: {
-          phone: validated.phone,
-          passwordHash: defaultPasswordHash,
-          role: UserRole.PATIENT,
-          status: 'ACTIVE',
-          isPhoneVerified: true,
-        },
-      });
+      patient = await prisma.$transaction(async (tx) => {
+        const newUser = await tx.user.create({
+          data: {
+            phone: validated.phone,
+            passwordHash: defaultPasswordHash,
+            role: UserRole.PATIENT,
+            status: 'ACTIVE',
+            isPhoneVerified: true,
+          },
+        });
 
-      patient = await prisma.patient.create({
-        data: {
-          userId: newUser.id,
-          fullName: validated.fullName,
-          age: validated.age || null,
-          gender: (validated.gender as any) || null,
-          address: validated.address || null,
-          emergencyContact: validated.emergencyContact || null,
-          cityId: validated.cityId || null,
-        },
-      });
+        const createdPatient = await tx.patient.create({
+          data: {
+            userId: newUser.id,
+            fullName: validated.fullName,
+            age: validated.age || null,
+            gender: validated.gender || null,
+            address: validated.address || null,
+            emergencyContact: validated.emergencyContact || null,
+            cityId: validated.cityId || null,
+          },
+        });
 
-      await prisma.auditLog.create({
-        data: {
-          actorUserId: userId,
-          actorRole: role,
-          ipAddress: req.ip || '127.0.0.1',
-          userAgent: req.headers['user-agent'] || '',
-          resourceType: 'PATIENT',
-          resourceId: patient.id,
-          actionType: 'REGISTER_WALKIN_PATIENT',
-          description: `Registered walk-in patient ${patient.fullName} (${validated.phone})`,
-        },
+        await tx.auditLog.create({
+          data: {
+            actorUserId: userId,
+            actorRole: role,
+            ipAddress: req.ip || '127.0.0.1',
+            userAgent: req.headers['user-agent'] || '',
+            resourceType: 'PATIENT',
+            resourceId: createdPatient.id,
+            actionType: 'REGISTER_WALKIN_PATIENT',
+            description: `Registered walk-in patient ${createdPatient.fullName} (${validated.phone})`,
+          },
+        });
+
+        return createdPatient;
       });
     }
 
@@ -141,9 +159,25 @@ clinicOpsRoutes.get('/today', async (req: RequestWithId, res: Response, next: Ne
     const appointments = await prisma.appointment.findMany({
       where: {
         clinicId: requestedClinicId,
-        slot: requestedDate
-          ? { slotDate: requestedDate }
-          : { slotDate: { gte: todayStr } },
+        ...(requestedDate
+          ? { slot: { slotDate: requestedDate } }
+          : {
+              OR: [
+                { slot: { slotDate: { gte: todayStr } } },
+                {
+                  status: {
+                    in: [
+                      AppointmentStatus.CHECKED_IN,
+                      AppointmentStatus.WAITING,
+                      AppointmentStatus.DOCTOR_CONNECTED,
+                      AppointmentStatus.CONSULTATION_STARTED,
+                      AppointmentStatus.DIAGNOSTICS_PENDING,
+                      AppointmentStatus.REPORT_UPLOADED,
+                    ],
+                  },
+                },
+              ],
+            }),
       },
       include: {
         patient: {
@@ -157,13 +191,12 @@ clinicOpsRoutes.get('/today', async (req: RequestWithId, res: Response, next: Ne
       orderBy: [{ slot: { slotDate: 'asc' } }, { queueNumber: 'asc' }, { slot: { startTime: 'asc' } }],
     });
 
-    const todayAppointments = appointments.filter((a) => a.slot?.slotDate === todayStr);
-    const upcomingCount = appointments.filter(
-      (a) =>
-        a.slot &&
-        a.slot.slotDate > todayStr &&
-        a.status !== AppointmentStatus.CANCELLED &&
-        a.status !== AppointmentStatus.NO_SHOW
+    const activeAppointments = appointments.filter(
+      (a) => a.status !== AppointmentStatus.CANCELLED && a.status !== AppointmentStatus.NO_SHOW
+    );
+    const todayAppointments = activeAppointments.filter((a) => a.slot?.slotDate === todayStr);
+    const upcomingCount = activeAppointments.filter(
+      (a) => a.slot && a.slot.slotDate > todayStr
     ).length;
 
     const summary = {
@@ -171,14 +204,19 @@ clinicOpsRoutes.get('/today', async (req: RequestWithId, res: Response, next: Ne
       totalToday: todayAppointments.length,
       totalUpcoming: upcomingCount,
       totalSchedule: appointments.length,
-      checkedIn: todayAppointments.filter(
+      checkedIn: activeAppointments.filter(
         (a) => a.status === AppointmentStatus.CHECKED_IN || a.status === AppointmentStatus.WAITING
       ).length,
-      inConsultation: todayAppointments.filter(
+      inConsultation: activeAppointments.filter(
         (a) => a.status === AppointmentStatus.CONSULTATION_STARTED || a.status === AppointmentStatus.DOCTOR_CONNECTED
       ).length,
-      completed: todayAppointments.filter((a) => a.status === AppointmentStatus.COMPLETED).length,
-      pendingDiagnostics: todayAppointments.filter((a) => a.status === AppointmentStatus.DIAGNOSTICS_PENDING).length,
+      completed: todayAppointments.filter(
+        (a) =>
+          a.status === AppointmentStatus.COMPLETED ||
+          a.status === AppointmentStatus.CONSULTATION_COMPLETED ||
+          a.status === AppointmentStatus.REPORT_UPLOADED
+      ).length,
+      pendingDiagnostics: activeAppointments.filter((a) => a.status === AppointmentStatus.DIAGNOSTICS_PENDING).length,
     };
 
     return sendSuccess(res, { summary, appointments });
@@ -218,46 +256,77 @@ clinicOpsRoutes.post('/check-in', async (req: RequestWithId, res: Response, next
       return sendError(res, 'CLINIC_SCOPE_MISMATCH', 'Access denied. Appointment belongs to another clinic.', 403);
     }
 
-    // Determine current max queue number for this appointment's date at this clinic
+    const allowedCheckInStatuses = new Set<string>([
+      AppointmentStatus.BOOKED,
+      AppointmentStatus.CONFIRMED,
+      AppointmentStatus.PATIENT_ARRIVED,
+    ]);
+    if (!allowedCheckInStatuses.has(appointment.status)) {
+      return sendError(
+        res,
+        'INVALID_APPOINTMENT_STATE',
+        `Cannot check in an appointment currently in status "${appointment.status}".`,
+        400
+      );
+    }
+
     const targetDateStr = appointment.slot?.slotDate || getClinicTodayDateString();
-    const todayAppointments = await prisma.appointment.findMany({
-      where: {
-        clinicId: appointment.clinicId,
-        slot: { slotDate: targetDateStr },
-        queueNumber: { not: null },
-      },
-      select: { queueNumber: true },
-    });
+    const vitalsPayload = validated.vitals ?? {};
 
-    const currentMaxToken = todayAppointments.reduce((max, a) => Math.max(max, a.queueNumber || 0), 0);
-    const nextToken = currentMaxToken + 1;
+    // Compute queue token & update appointment atomically inside transaction
+    const { updated, nextToken } = await prisma.$transaction(async (tx) => {
+      const dateAppointments = await tx.appointment.findMany({
+        where: {
+          clinicId: appointment.clinicId,
+          slot: { slotDate: targetDateStr },
+          queueNumber: { not: null },
+        },
+        select: { queueNumber: true },
+      });
 
-    const vitalsJson = validated.vitals ? JSON.stringify(validated.vitals) : '{}';
+      const currentMaxToken = dateAppointments.reduce((max, a) => Math.max(max, a.queueNumber || 0), 0);
+      const tokenNumber = currentMaxToken + 1;
 
-    // Update appointment status to WAITING and create placeholder consultation with vitals
-    const updated = await prisma.$transaction(async (tx) => {
-      const apt = await tx.appointment.update({
-        where: { id: appointment.id },
+      const guard = await tx.appointment.updateMany({
+        where: {
+          id: appointment.id,
+          status: {
+            in: [
+              AppointmentStatus.BOOKED,
+              AppointmentStatus.CONFIRMED,
+              AppointmentStatus.PATIENT_ARRIVED,
+            ],
+          },
+        },
         data: {
           status: AppointmentStatus.WAITING,
           arrivedAt: new Date(),
           checkedInAt: new Date(),
-          queueNumber: nextToken,
+          queueNumber: tokenNumber,
         },
       });
 
-      // Upsert consultation session with recorded vitals
+      if (guard.count === 0) {
+        const conflict: any = new Error('Appointment state changed concurrently before check-in completed.');
+        conflict.code = 'CONCURRENT_CHECKIN_CONFLICT';
+        conflict.statusCode = 409;
+        throw conflict;
+      }
+
+      const apt = await tx.appointment.findUnique({ where: { id: appointment.id } });
+
+      // Upsert consultation session with recorded vitals (JSON object)
       const roomSessionId = `room_${appointment.clinicId.substring(0, 6)}_${appointment.id.substring(0, 8)}`;
       await tx.consultation.upsert({
         where: { appointmentId: appointment.id },
-        update: { vitalsJson },
+        update: { vitalsJson: vitalsPayload },
         create: {
           appointmentId: appointment.id,
           patientId: appointment.patientId,
           doctorId: appointment.doctorId,
           clinicId: appointment.clinicId,
           roomSessionId,
-          vitalsJson,
+          vitalsJson: vitalsPayload,
           chiefComplaint: appointment.reasonForVisit,
         },
       });
@@ -271,12 +340,20 @@ clinicOpsRoutes.post('/check-in', async (req: RequestWithId, res: Response, next
           resourceType: 'APPOINTMENT',
           resourceId: appointment.id,
           actionType: 'PATIENT_CHECKIN',
-          description: `Checked in patient ${appointment.patient.fullName}, assigned Token #${nextToken}`,
+          description: `Checked in patient ${appointment.patient.fullName}, assigned Token #${tokenNumber}`,
         },
       });
 
-      return apt;
+      return { updated: apt, nextToken: tokenNumber };
     });
+
+    const io = req.app.get('io');
+    if (io) {
+      const eventPayload = { appointmentId: appointment.id, status: AppointmentStatus.WAITING, queueToken: nextToken };
+      io.to(`clinic_${appointment.clinicId}`).emit('queue:updated', eventPayload);
+      io.to(`doctor_${appointment.doctorId}`).emit('queue:updated', eventPayload);
+      io.to(`patient_${appointment.patientId}`).emit('queue:updated', eventPayload);
+    }
 
     return sendSuccess(res, { appointment: updated, queueToken: nextToken });
   } catch (error) {
@@ -296,7 +373,8 @@ clinicOpsRoutes.get('/doctors', async (req: RequestWithId, res: Response, next: 
       return sendError(res, scope.error.code, scope.error.message, scope.error.status);
     }
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = getClinicTodayDateString();
+    const now = new Date();
 
     const associations = await prisma.doctorClinicAssociation.findMany({
       where: {
@@ -327,32 +405,35 @@ clinicOpsRoutes.get('/doctors', async (req: RequestWithId, res: Response, next: 
       orderBy: { createdAt: 'desc' },
     });
 
-    const formatted = associations.map((assoc) => ({
-      associationId: assoc.id,
-      associationActive: assoc.isActive,
-      id: assoc.doctor.id,
-      fullName: assoc.doctor.fullName,
-      registrationNumber: assoc.doctor.registrationNumber,
-      medicalCouncil: assoc.doctor.medicalCouncil,
-      qualifications: assoc.doctor.qualifications,
-      specialization: assoc.doctor.specialization,
-      experienceYears: assoc.doctor.experienceYears,
-      consultationFee: assoc.doctor.consultationFee,
-      bio: assoc.doctor.bio,
-      isVerified: assoc.doctor.isVerified,
-      isActive: assoc.doctor.isActive,
-      email: assoc.doctor.user?.email || null,
-      phone: assoc.doctor.user?.phone || null,
-      accountStatus: assoc.doctor.user?.status || 'UNKNOWN',
-      upcomingSlotsCount: assoc.doctor.slots.filter((s) => !s.isBooked).length,
-      upcomingSlots: assoc.doctor.slots.slice(0, 6).map((s) => ({
-        id: s.id,
-        slotDate: s.slotDate,
-        startTime: s.startTime,
-        endTime: s.endTime,
-        isBooked: s.isBooked,
-      })),
-    }));
+    const formatted = associations.map((assoc) => {
+      const futureSlots = assoc.doctor.slots.filter((s) => isSlotInFuture(s.slotDate, s.startTime, now));
+      return {
+        associationId: assoc.id,
+        associationActive: assoc.isActive,
+        id: assoc.doctor.id,
+        fullName: assoc.doctor.fullName,
+        registrationNumber: assoc.doctor.registrationNumber,
+        medicalCouncil: assoc.doctor.medicalCouncil,
+        qualifications: assoc.doctor.qualifications,
+        specialization: assoc.doctor.specialization,
+        experienceYears: assoc.doctor.experienceYears,
+        consultationFee: assoc.doctor.consultationFee,
+        bio: assoc.doctor.bio,
+        isVerified: assoc.doctor.isVerified,
+        isActive: assoc.doctor.isActive,
+        email: assoc.doctor.user?.email || null,
+        phone: assoc.doctor.user?.phone || null,
+        accountStatus: assoc.doctor.user?.status || 'UNKNOWN',
+        upcomingSlotsCount: futureSlots.filter((s) => !s.isBooked).length,
+        upcomingSlots: futureSlots.slice(0, 6).map((s) => ({
+          id: s.id,
+          slotDate: s.slotDate,
+          startTime: s.startTime,
+          endTime: s.endTime,
+          isBooked: s.isBooked,
+        })),
+      };
+    });
 
     return sendSuccess(res, formatted);
   } catch (error) {
@@ -633,6 +714,15 @@ clinicOpsRoutes.post('/doctors/:doctorId/slots', async (req: RequestWithId, res:
       return sendError(res, 'INVALID_TIME_RANGE', 'End time must be after start time.', 400);
     }
 
+    if (!isSlotInFuture(validated.slotDate, validated.startTime)) {
+      return sendError(
+        res,
+        'PAST_SLOT_NOT_ALLOWED',
+        `Cannot schedule a slot in the past (${validated.slotDate} ${validated.startTime}). Choose a future date or time.`,
+        400
+      );
+    }
+
     const assoc = await prisma.doctorClinicAssociation.findUnique({
       where: {
         doctorId_clinicId: {
@@ -658,11 +748,10 @@ clinicOpsRoutes.post('/doctors/:doctorId/slots', async (req: RequestWithId, res:
         clinicId: scope.clinicId!,
         slotDate: validated.slotDate,
         startTime: validated.startTime,
-        isCancelled: false,
       },
     });
 
-    if (existing) {
+    if (existing && !existing.isCancelled) {
       return sendError(
         res,
         'SLOT_ALREADY_EXISTS',
@@ -671,15 +760,24 @@ clinicOpsRoutes.post('/doctors/:doctorId/slots', async (req: RequestWithId, res:
       );
     }
 
-    const slot = await prisma.doctorAvailabilitySlot.create({
-      data: {
-        doctorId,
-        clinicId: scope.clinicId!,
-        slotDate: validated.slotDate,
-        startTime: validated.startTime,
-        endTime: validated.endTime,
-      },
-    });
+    const slot = existing
+      ? await prisma.doctorAvailabilitySlot.update({
+          where: { id: existing.id },
+          data: {
+            isCancelled: false,
+            isBooked: false,
+            endTime: validated.endTime,
+          },
+        })
+      : await prisma.doctorAvailabilitySlot.create({
+          data: {
+            doctorId,
+            clinicId: scope.clinicId!,
+            slotDate: validated.slotDate,
+            startTime: validated.startTime,
+            endTime: validated.endTime,
+          },
+        });
 
     return sendSuccess(res, {
       slot,
@@ -726,6 +824,7 @@ clinicOpsRoutes.post('/doctors/:doctorId/slots/batch', async (req: RequestWithId
       );
     }
 
+    const now = new Date();
     const slotsToCreate: Array<{
       doctorId: string;
       clinicId: string;
@@ -737,18 +836,25 @@ clinicOpsRoutes.post('/doctors/:doctorId/slots/batch', async (req: RequestWithId
     for (let dayIdx = 0; dayIdx < validated.days; dayIdx++) {
       const slotDate = addDaysToYMD(validated.startDate, dayIdx);
       for (let t = startMin; t + validated.slotDurationMinutes <= endMin; t += validated.slotDurationMinutes) {
+        const startHHMM = toHHMM(t);
+        if (!isSlotInFuture(slotDate, startHHMM, now)) continue;
         slotsToCreate.push({
           doctorId,
           clinicId: scope.clinicId!,
           slotDate,
-          startTime: toHHMM(t),
+          startTime: startHHMM,
           endTime: toHHMM(t + validated.slotDurationMinutes),
         });
       }
     }
 
     if (slotsToCreate.length === 0) {
-      return sendError(res, 'NO_SLOTS_GENERATED', 'Time window is shorter than slot duration.', 400);
+      return sendError(
+        res,
+        'NO_SLOTS_GENERATED',
+        'All generated slots are in the past or the time window is shorter than the slot duration.',
+        400
+      );
     }
 
     const result = await prisma.doctorAvailabilitySlot.createMany({

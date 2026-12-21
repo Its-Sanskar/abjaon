@@ -1,9 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { DoctorSearchModal } from '../../components/patient/DoctorSearchModal';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
+import { UserRole } from '../../../shared/enums';
 import {
   Stethoscope,
   Calendar,
@@ -17,6 +19,7 @@ import {
   Receipt,
   IndianRupee,
   ChevronRight,
+  UserPlus,
 } from 'lucide-react';
 
 const SYMPTOM_SUGGESTIONS = [
@@ -70,14 +73,30 @@ export const BookAppointmentPage: React.FC = () => {
 
   const urlClinicId = searchParams.get('clinicId') || '';
   const urlDoctorId = searchParams.get('doctorId') || '';
+  const urlSlotDate = searchParams.get('slotDate') || '';
+  const urlSlotId = searchParams.get('slotId') || '';
+  const urlPatientId = searchParams.get('patientId') || '';
+  const urlPatientName = searchParams.get('patientName') || '';
 
-  const [clinicId, setClinicId] = useState<string>(urlClinicId);
+  const isClinicOperator =
+    user?.role === UserRole.CLINIC_STAFF || user?.role === UserRole.CLINIC_ADMIN;
+
+  const [clinicId, setClinicId] = useState<string>(
+    isClinicOperator && user?.clinicId ? user.clinicId : urlClinicId
+  );
   const [doctorId, setDoctorId] = useState<string>(urlDoctorId);
-  const [slotDate, setSlotDate] = useState<string>('');
-  const [slotId, setSlotId] = useState<string>('');
+  const [slotDate, setSlotDate] = useState<string>(urlSlotDate);
+  const [slotId, setSlotId] = useState<string>(urlSlotId);
   const [reasonForVisit, setReasonForVisit] = useState<string>('');
 
+  // Walk-in patient selection state when booking as Clinic Staff / Clinic Admin
+  const [walkInPatientId, setWalkInPatientId] = useState<string>(urlPatientId);
+  const [walkInPatientName, setWalkInPatientName] = useState<string>(urlPatientName);
+  const [walkInLookupForm, setWalkInLookupForm] = useState({ fullName: '', phone: '' });
+  const [walkInLookupBusy, setWalkInLookupBusy] = useState(false);
+
   const [isDoctorSearchOpen, setIsDoctorSearchOpen] = useState<boolean>(false);
+  const userPickedDateRef = useRef(false);
 
   const [bookingSuccess, setBookingSuccess] = useState<any>(null);
   const [bookingError, setBookingError] = useState<string | null>(null);
@@ -97,7 +116,12 @@ export const BookAppointmentPage: React.FC = () => {
   const patientCityId: string | undefined = profileData?.cityId || undefined;
 
   // 2. Load all verified active clinics across network
-  const { data: clinicsData, isLoading: loadingClinics } = useQuery({
+  const {
+    data: clinicsData,
+    isLoading: loadingClinics,
+    isError: clinicsError,
+    refetch: refetchClinics,
+  } = useQuery({
     queryKey: ['clinics-booking-all'],
     queryFn: async () => {
       const res: any = await api.get('/clinics');
@@ -106,8 +130,16 @@ export const BookAppointmentPage: React.FC = () => {
   });
   const allClinics: any[] = clinicsData || [];
 
-  // Sync URL clinicId/doctorId changes
+  // Enforce clinic staff/admin clinic scope & sync URL clinicId/doctorId changes
   useEffect(() => {
+    if (isClinicOperator && user?.clinicId) {
+      setClinicId(user.clinicId);
+      const target = allClinics.find((c) => c.id === user.clinicId);
+      if (target && urlDoctorId && (target.doctors || []).some((d: any) => d.id === urlDoctorId)) {
+        setDoctorId(urlDoctorId);
+      }
+      return;
+    }
     if (urlClinicId && allClinics.length > 0) {
       const target = allClinics.find((c) => c.id === urlClinicId);
       if (target) {
@@ -117,7 +149,7 @@ export const BookAppointmentPage: React.FC = () => {
         }
       }
     }
-  }, [urlClinicId, urlDoctorId, allClinics]);
+  }, [isClinicOperator, user?.clinicId, urlClinicId, urlDoctorId, allClinics]);
 
   // Smart default clinic selection when visiting /patient/book without URL param
   useEffect(() => {
@@ -169,8 +201,18 @@ export const BookAppointmentPage: React.FC = () => {
     }
   }, [selectedClinic, doctorId]);
 
+  // When doctor changes, reset manual date choice flag
+  useEffect(() => {
+    userPickedDateRef.current = Boolean(urlSlotDate);
+  }, [doctorId, urlSlotDate]);
+
   // 3. Fetch all upcoming open slots for the selected clinic + doctor
-  const { data: allUpcomingSlotsData, isLoading: slotsLoading } = useQuery({
+  const {
+    data: allUpcomingSlotsData,
+    isLoading: slotsLoading,
+    isError: slotsError,
+    refetch: refetchSlots,
+  } = useQuery({
     queryKey: ['available-slots', clinicId, doctorId],
     queryFn: async () => {
       if (!clinicId || !doctorId) return [];
@@ -195,19 +237,25 @@ export const BookAppointmentPage: React.FC = () => {
       .map(([date, count]) => ({ date, count }));
   }, [allUpcomingSlots]);
 
-  // Auto-select earliest date with open slots when doctor or slot list changes
+  // Auto-select earliest date with open slots ONLY when doctor changes or before user picks a custom date
   useEffect(() => {
     if (availableDates.length === 0) {
-      setSlotDate(todayStr);
+      if (!userPickedDateRef.current) {
+        setSlotDate(todayStr);
+      }
       setSlotId('');
+      return;
+    }
+
+    if (userPickedDateRef.current && slotDate) {
       return;
     }
 
     if (!slotDate || !availableDates.some((d) => d.date === slotDate)) {
       setSlotDate(availableDates[0].date);
-      setSlotId('');
+      if (!urlSlotId) setSlotId('');
     }
-  }, [availableDates, slotDate, todayStr]);
+  }, [availableDates, todayStr, doctorId, urlSlotId]);
 
   const slotsForSelectedDate = useMemo(
     () => allUpcomingSlots.filter((s) => s.slotDate === slotDate),
@@ -239,6 +287,7 @@ export const BookAppointmentPage: React.FC = () => {
       doctorId: string;
       slotId: string;
       reasonForVisit: string;
+      patientId?: string;
     }) => {
       const res: any = await api.post('/appointments', payload);
       return res?.data;
@@ -249,6 +298,7 @@ export const BookAppointmentPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['available-slots'] });
       queryClient.invalidateQueries({ queryKey: ['clinics-booking-all'] });
       queryClient.invalidateQueries({ queryKey: ['my-appointments'] });
+      queryClient.invalidateQueries({ queryKey: ['clinic-today-ops'] });
     },
     onError: (err: any) => {
       setBookingError(
@@ -258,9 +308,37 @@ export const BookAppointmentPage: React.FC = () => {
     },
   });
 
+  const handleResolveWalkInPatient = async () => {
+    setBookingError(null);
+    if (walkInLookupForm.phone.trim().length < 10 || walkInLookupForm.fullName.trim().length < 2) {
+      setBookingError('Enter patient name (min 2 chars) and 10+ digit phone number to attach/register walk-in patient.');
+      return;
+    }
+    setWalkInLookupBusy(true);
+    try {
+      const res: any = await api.post('/clinic-operations/walk-in', {
+        fullName: walkInLookupForm.fullName.trim(),
+        phone: walkInLookupForm.phone.trim(),
+      });
+      const pt = res?.data?.patient;
+      if (pt?.id) {
+        setWalkInPatientId(pt.id);
+        setWalkInPatientName(pt.fullName);
+      }
+    } catch (err: any) {
+      setBookingError(err?.message || 'Could not resolve walk-in patient profile.');
+    } finally {
+      setWalkInLookupBusy(false);
+    }
+  };
+
   const handleConfirmBooking = (e: React.FormEvent) => {
     e.preventDefault();
     setBookingError(null);
+    if (isClinicOperator && !walkInPatientId) {
+      setBookingError('Please enter or select a walk-in patient before booking a clinic slot.');
+      return;
+    }
     if (!clinicId || !doctorId) {
       setBookingError('Please select a clinic and a verified specialist doctor.');
       return;
@@ -278,6 +356,7 @@ export const BookAppointmentPage: React.FC = () => {
       doctorId,
       slotId,
       reasonForVisit: reasonForVisit.trim(),
+      ...(isClinicOperator && walkInPatientId ? { patientId: walkInPatientId } : {}),
     });
   };
 
@@ -344,10 +423,10 @@ export const BookAppointmentPage: React.FC = () => {
           <div className="mt-6 flex flex-col sm:flex-row gap-3">
             <button
               type="button"
-              onClick={() => navigate('/patient/appointments')}
+              onClick={() => navigate(isClinicOperator ? '/clinic/queue' : '/patient/appointments')}
               className="flex-1 py-2.5 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold shadow-sm cursor-pointer"
             >
-              View My Appointments
+              {isClinicOperator ? 'Open Clinic Live Queue' : 'View My Appointments'}
             </button>
             <button
               type="button"
@@ -367,28 +446,30 @@ export const BookAppointmentPage: React.FC = () => {
   }
 
   return (
-    <div className="-m-4 sm:-m-6 lg:-m-8 h-[calc(100%+2rem)] sm:h-[calc(100%+3rem)] lg:h-[calc(100%+4rem)] overflow-y-auto overflow-x-hidden">
-      {/* Scrollable Page Header (scrolls away naturally) */}
-      <div className="px-4 sm:px-6 lg:px-8 pt-4 sm:pt-6 lg:pt-8 pb-3">
-        <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
-            <h1 className="text-2xl font-bold text-slate-900">Book Clinic & Tele-Consultation</h1>
-            <p className="text-sm text-slate-500 mt-1">
-              Select a verified partner clinic, choose an assigned specialist, pick an open slot, and confirm your visit.
-            </p>
-          </div>
-          <Link
-            to="/patient/clinics"
-            className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:border-teal-400 hover:text-teal-700 self-start sm:self-auto"
-          >
-            <MapPin className="w-3.5 h-3.5" />
-            <span>Explore All Clinics</span>
-          </Link>
+    <div className="space-y-4">
+      {/* Page Header */}
+      <div className="max-w-6xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">
+            {isClinicOperator ? 'Walk-In & Front-Desk Slot Booking' : 'Book Clinic & Tele-Consultation'}
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            {isClinicOperator
+              ? 'Assign a clinic patient to a doctor slot so they appear immediately in Live Queue & Vitals.'
+              : 'Select a verified partner clinic, choose an assigned specialist, pick an open slot, and confirm your visit.'}
+          </p>
         </div>
+        <Link
+          to={isClinicOperator ? '/clinic/queue' : '/patient/clinics'}
+          className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 text-xs font-semibold text-slate-700 hover:border-teal-400 hover:text-teal-700 self-start sm:self-auto"
+        >
+          <MapPin className="w-3.5 h-3.5" />
+          <span>{isClinicOperator ? 'Back to Clinic Queue' : 'Explore All Clinics'}</span>
+        </Link>
       </div>
 
-      {/* Sticky 4-Step Progress Bar (pins flush at top: 0 with zero gap) */}
-      <div className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-sm px-4 sm:px-6 lg:px-8 py-3">
+      {/* Sticky 4-Step Progress Bar */}
+      <div className="sticky top-0 z-30 -mx-4 sm:-mx-6 lg:-mx-8 bg-white/95 backdrop-blur-md border-b border-slate-200/90 shadow-sm px-4 sm:px-6 lg:px-8 py-3">
         <div className="max-w-6xl mx-auto grid grid-cols-2 sm:grid-cols-4 gap-2">
           {[
             { num: 1, label: 'Partner Clinic', done: Boolean(selectedClinic) },
@@ -418,12 +499,85 @@ export const BookAppointmentPage: React.FC = () => {
       </div>
 
       {/* Booking Content */}
-      <div className="px-4 sm:px-6 lg:px-8 pt-5 pb-8">
+      <div className="pt-2 pb-6">
         <div className="max-w-6xl mx-auto space-y-5">
+          {clinicsError && (
+            <QueryErrorBanner
+              message="Could not load clinics directory right now."
+              onRetry={() => refetchClinics()}
+            />
+          )}
+
           {bookingError && (
             <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-medium flex items-center space-x-2">
               <AlertCircle className="w-5 h-5 flex-shrink-0" />
               <span>{bookingError}</span>
+            </div>
+          )}
+
+          {isClinicOperator && (
+            <div className="bg-indigo-50/70 rounded-2xl p-4 sm:p-5 border border-indigo-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <UserPlus className="w-4 h-4 text-indigo-700" />
+                  <h2 className="text-xs font-bold uppercase tracking-wider text-indigo-900">
+                    Walk-In / Clinic Patient Assignment
+                  </h2>
+                </div>
+                {walkInPatientId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setWalkInPatientId('');
+                      setWalkInPatientName('');
+                    }}
+                    className="text-xs font-semibold text-indigo-700 hover:underline cursor-pointer"
+                  >
+                    Switch Patient
+                  </button>
+                )}
+              </div>
+              {walkInPatientId ? (
+                <div className="text-xs font-semibold text-indigo-900 bg-white px-3.5 py-2.5 rounded-xl border border-indigo-200 inline-flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <span>Booking for patient: <strong>{walkInPatientName || walkInPatientId}</strong></span>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 items-end">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-indigo-900 mb-1">
+                      Patient Full Name
+                    </label>
+                    <input
+                      type="text"
+                      value={walkInLookupForm.fullName}
+                      onChange={(e) => setWalkInLookupForm({ ...walkInLookupForm, fullName: e.target.value })}
+                      placeholder="e.g. Suresh Patel"
+                      className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-indigo-900 mb-1">
+                      Patient Phone Number
+                    </label>
+                    <input
+                      type="tel"
+                      value={walkInLookupForm.phone}
+                      onChange={(e) => setWalkInLookupForm({ ...walkInLookupForm, phone: e.target.value })}
+                      placeholder="+919876543210"
+                      className="w-full px-3 py-2 bg-white border border-indigo-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    disabled={walkInLookupBusy}
+                    onClick={handleResolveWalkInPatient}
+                    className="py-2 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
+                  >
+                    {walkInLookupBusy ? 'Looking up...' : 'Attach / Register Patient'}
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -432,16 +586,40 @@ export const BookAppointmentPage: React.FC = () => {
         <div className="lg:col-span-8 space-y-6">
           {/* STEP 1: Selected Partner Clinic */}
           <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200 shadow-card space-y-4">
-            <div>
-              <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center space-x-2">
-                <Building2 className="w-4 h-4 text-teal-600" />
-                <span>1. Selected Partner Clinic</span>
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {selectedClinic
-                  ? `Booking your clinic consultation session at ${selectedClinic.name}.`
-                  : 'Loading your selected partner clinic.'}
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900 uppercase tracking-wider flex items-center space-x-2">
+                  <Building2 className="w-4 h-4 text-teal-600" />
+                  <span>1. Partner Clinic</span>
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {selectedClinic
+                    ? `Booking consultation session at ${selectedClinic.name}.`
+                    : 'Choose a verified partner clinic below.'}
+                </p>
+              </div>
+              {!isClinicOperator && allClinics.length > 1 && (
+                <select
+                  aria-label="Select partner clinic"
+                  value={clinicId}
+                  onChange={(e) => {
+                    const nextClinicId = e.target.value;
+                    setClinicId(nextClinicId);
+                    setSlotId('');
+                    if (nextClinicId) {
+                      setSearchParams({ clinicId: nextClinicId });
+                    }
+                  }}
+                  className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500 max-w-xs"
+                >
+                  <option value="">Switch Partner Clinic...</option>
+                  {allClinics.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.city})
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
 
             {loadingClinics ? (
@@ -478,21 +656,27 @@ export const BookAppointmentPage: React.FC = () => {
                   </div>
                 </div>
 
-                <Link
-                  to={`/patient/clinics/${selectedClinic.id}`}
-                  className="text-xs font-bold text-teal-700 hover:text-teal-800 hover:underline whitespace-nowrap self-start sm:self-center"
-                >
-                  View Clinic Details →
-                </Link>
+                {!isClinicOperator && (
+                  <Link
+                    to={`/patient/clinics/${selectedClinic.id}`}
+                    className="text-xs font-bold text-teal-700 hover:text-teal-800 hover:underline whitespace-nowrap self-start sm:self-center"
+                  >
+                    View Clinic Details →
+                  </Link>
+                )}
               </div>
             ) : (
               <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <span>No partner clinic selected. Please choose a clinic from Find Clinics.</span>
+                <span>
+                  {isClinicOperator
+                    ? 'Your clinic profile could not be matched cleanly.'
+                    : 'No partner clinic selected. Please select one from the dropdown above.'}
+                </span>
                 <Link
-                  to="/patient/clinics"
+                  to={isClinicOperator ? '/clinic/queue' : '/patient/clinics'}
                   className="font-bold text-teal-700 hover:underline whitespace-nowrap"
                 >
-                  Browse Partner Clinics →
+                  {isClinicOperator ? 'Return to Clinic Queue →' : 'Browse Partner Clinics →'}
                 </Link>
               </div>
             )}
@@ -540,10 +724,14 @@ export const BookAppointmentPage: React.FC = () => {
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <Link
-                    to="/patient/clinics"
+                    to={isClinicOperator ? '/clinic/doctors' : '/patient/clinics'}
                     className="inline-flex items-center space-x-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-semibold shadow-sm"
                   >
-                    <span>Browse Clinics with Available Doctors</span>
+                    <span>
+                      {isClinicOperator
+                        ? 'Assign Specialists in Clinic Doctors'
+                        : 'Browse Clinics with Available Doctors'}
+                    </span>
                     <ChevronRight className="w-3.5 h-3.5" />
                   </Link>
                 </div>
@@ -642,6 +830,7 @@ export const BookAppointmentPage: React.FC = () => {
                   min={todayStr}
                   value={slotDate || todayStr}
                   onChange={(e) => {
+                    userPickedDateRef.current = true;
                     setSlotDate(e.target.value);
                     setSlotId('');
                   }}
@@ -654,6 +843,11 @@ export const BookAppointmentPage: React.FC = () => {
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
                 Select a verified doctor above to view their consultation schedule.
               </div>
+            ) : slotsError ? (
+              <QueryErrorBanner
+                message="Could not fetch consultation slots for this specialist."
+                onRetry={() => refetchSlots()}
+              />
             ) : slotsLoading ? (
               <div className="text-xs text-slate-400 py-4">Loading upcoming doctor schedule...</div>
             ) : availableDates.length === 0 ? (
@@ -667,8 +861,8 @@ export const BookAppointmentPage: React.FC = () => {
             ) : (
               <>
                 {/* Clickable Available Date Pills */}
-                <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2">
-                  {availableDates.slice(0, 7).map(({ date, count }) => {
+                <div className="flex flex-wrap gap-2">
+                  {availableDates.map(({ date, count }) => {
                     const { short, dayTag } = formatDateLabel(date);
                     const active = slotDate === date;
                     return (
@@ -762,7 +956,14 @@ export const BookAppointmentPage: React.FC = () => {
                 <button
                   key={suggestion}
                   type="button"
-                  onClick={() => setReasonForVisit(suggestion)}
+                  onClick={() =>
+                    setReasonForVisit((prev) => {
+                      const trimmed = prev.trim();
+                      if (!trimmed) return suggestion;
+                      if (trimmed.toLowerCase().includes(suggestion.toLowerCase())) return prev;
+                      return `${trimmed}, ${suggestion}`;
+                    })
+                  }
                   className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-teal-50 hover:text-teal-800 text-[11px] font-medium text-slate-700 border border-slate-200 transition-colors cursor-pointer"
                 >
                   + {suggestion}

@@ -10,6 +10,7 @@ import {
   XCircle,
   Loader2,
   CheckCircle,
+  AlertCircle,
 } from 'lucide-react';
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
@@ -63,12 +64,118 @@ export const ApplicationStatusPage: React.FC = () => {
   });
 
   const [showStatusCheck, setShowStatusCheck] = useState(false);
+  const [lookupIdentifier, setLookupIdentifier] = useState('');
   const [checkPassword, setCheckPassword] = useState('');
   const [isChecking, setIsChecking] = useState(false);
-  const [checkNotice, setCheckNotice] = useState<string | null>(null);
+  const [checkNotice, setCheckNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
+
+  const handleManualLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lookupIdentifier.trim() || !checkPassword) {
+      setCheckNotice({ type: 'error', text: 'Please enter your registered email/phone and password.' });
+      return;
+    }
+    setIsChecking(true);
+    setCheckNotice(null);
+    try {
+      const response: any = await api.post('/auth/login', {
+        identifier: lookupIdentifier.trim(),
+        password: checkPassword,
+      });
+      if (response?.data?.accessToken && response?.data?.user) {
+        login(response.data.accessToken, response.data.user);
+        if (response.data.user.role === UserRole.DOCTOR) navigate('/doctor/dashboard');
+        else if (response.data.user.role === UserRole.CLINIC_ADMIN || response.data.user.role === UserRole.CLINIC_STAFF) navigate('/clinic/dashboard');
+        else navigate('/');
+      }
+    } catch (err: any) {
+      if (err?.details?.applicationType) {
+        setApplication(err.details);
+        try {
+          sessionStorage.setItem(PENDING_APP_STORAGE_KEY, JSON.stringify(err.details));
+        } catch {}
+        setCheckNotice({
+          type: err.details.status === 'REJECTED' ? 'error' : 'info',
+          text:
+            err.details.status === 'REJECTED'
+              ? 'Your application status has been marked as declined/suspended by administration.'
+              : 'Still under review — your application is awaiting Master Admin approval.',
+        });
+      } else {
+        setCheckNotice({ type: 'error', text: err?.message || 'Unable to verify application status.' });
+      }
+    } finally {
+      setIsChecking(false);
+    }
+  };
 
   if (!application) {
-    return <Navigate to="/login" replace />;
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
+        <div className="sm:mx-auto sm:w-full sm:max-w-md text-center mb-6">
+          <Link to="/" className="inline-block mb-3 hover:scale-[1.02] transition-transform">
+            <AbjaOnLogo variant="card" />
+          </Link>
+          <h1 className="text-2xl font-bold text-white tracking-tight">Check Application Status</h1>
+          <p className="text-sm text-teal-100/80 mt-1">
+            Verify your Clinic Partner or Doctor onboarding status anytime
+          </p>
+        </div>
+        <div className="sm:mx-auto sm:w-full sm:max-w-md bg-white rounded-2xl shadow-xl border border-slate-200 p-6 sm:p-8 space-y-4">
+          {checkNotice && (
+            <div
+              className={`p-3 rounded-xl text-xs flex items-start space-x-2 border ${
+                checkNotice.type === 'error'
+                  ? 'bg-rose-50 border-rose-200 text-rose-800'
+                  : 'bg-amber-50 border-amber-200 text-amber-800'
+              }`}
+            >
+              <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+              <span>{checkNotice.text}</span>
+            </div>
+          )}
+          <form onSubmit={handleManualLookup} className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Registered Email or Phone
+              </label>
+              <input
+                type="text"
+                required
+                value={lookupIdentifier}
+                onChange={(e) => setLookupIdentifier(e.target.value)}
+                placeholder="email@clinic.com or +919876543210"
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-teal-500 focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Password</label>
+              <input
+                type="password"
+                required
+                value={checkPassword}
+                onChange={(e) => setCheckPassword(e.target.value)}
+                placeholder="Enter your account password"
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:ring-2 focus:ring-teal-500 focus:outline-none"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={isChecking}
+              className="w-full py-2.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-60 cursor-pointer"
+            >
+              {isChecking ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+              <span>Check Approval Status</span>
+            </button>
+          </form>
+          <div className="pt-3 border-t border-slate-100 text-center">
+            <Link to="/login" className="text-xs font-semibold text-teal-600 hover:text-teal-700">
+              Back to Sign In
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const isClinic = application.applicationType === 'CLINIC';
@@ -90,7 +197,7 @@ export const ApplicationStatusPage: React.FC = () => {
     e.preventDefault();
     const loginIdentifier = application.email || application.phone;
     if (!loginIdentifier || !checkPassword) {
-      setCheckNotice('Please enter your password to verify the latest status.');
+      setCheckNotice({ type: 'error', text: 'Please enter your password to verify the latest status.' });
       return;
     }
 
@@ -126,13 +233,15 @@ export const ApplicationStatusPage: React.FC = () => {
         try {
           sessionStorage.setItem(PENDING_APP_STORAGE_KEY, JSON.stringify(err.details));
         } catch {}
-        setCheckNotice(
-          err.details.status === 'REJECTED'
-            ? 'Your application status has been marked as declined/suspended by administration.'
-            : 'Still under review — your application is awaiting Master Admin approval.'
-        );
+        setCheckNotice({
+          type: err.details.status === 'REJECTED' ? 'error' : 'info',
+          text:
+            err.details.status === 'REJECTED'
+              ? 'Your application status has been marked as declined/suspended by administration.'
+              : 'Still under review — your application is awaiting Master Admin approval.',
+        });
       } else {
-        setCheckNotice(err?.message || 'Unable to verify status. Please check your password.');
+        setCheckNotice({ type: 'error', text: err?.message || 'Unable to verify status. Please check your password.' });
       }
     } finally {
       setIsChecking(false);
@@ -323,9 +432,19 @@ export const ApplicationStatusPage: React.FC = () => {
                   Re-verify Approval Status
                 </div>
                 {checkNotice && (
-                  <div className="p-2.5 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-start space-x-2">
-                    <CheckCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-                    <span>{checkNotice}</span>
+                  <div
+                    className={`p-2.5 rounded-lg border text-xs flex items-start space-x-2 ${
+                      checkNotice.type === 'error'
+                        ? 'bg-rose-50 border-rose-200 text-rose-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-800'
+                    }`}
+                  >
+                    {checkNotice.type === 'error' ? (
+                      <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                    ) : (
+                      <CheckCircle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+                    )}
+                    <span>{checkNotice.text}</span>
                   </div>
                 )}
                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">

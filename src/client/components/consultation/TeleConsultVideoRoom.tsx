@@ -146,6 +146,7 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
   const [remotePeers, setRemotePeers] = useState<RemotePeerState[]>([]);
   const [callSeconds, setCallSeconds] = useState(0);
   const [reconnectSeed, setReconnectSeed] = useState(0);
+  const [remoteEndedBanner, setRemoteEndedBanner] = useState<string | null>(null);
 
   const localStreamRef = useRef<MediaStream | null>(null);
   const screenStreamRef = useRef<MediaStream | null>(null);
@@ -209,7 +210,8 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
   }, [appointmentId]);
 
   useEffect(() => {
-    if (!initialTokenData) {
+    setRemoteEndedBanner(null);
+    if (!initialTokenData || reconnectSeed > 0) {
       fetchToken();
     } else {
       setTokenData(initialTokenData);
@@ -396,6 +398,28 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       });
     };
 
+    const handleSocketReconnect = () => {
+      if (!localStreamRef.current && cancelled) return;
+      const stream = localStreamRef.current;
+      socket.emit('join_consultation_room', {
+        roomSessionId: roomName,
+        userId: tokenData.participantIdentity,
+        fullName: tokenData.participantName,
+        role: tokenData.role,
+        audioEnabled: (stream?.getAudioTracks().length || 0) > 0,
+        videoEnabled: (stream?.getVideoTracks().length || 0) > 0,
+      });
+    };
+
+    const handleCallEndedSignal = (payload: { appointmentId?: string; roomName?: string }) => {
+      if (
+        (payload?.appointmentId && payload.appointmentId === appointmentId) ||
+        (payload?.roomName && payload.roomName === roomName)
+      ) {
+        setRemoteEndedBanner('The consultation video session has ended.');
+      }
+    };
+
     const handleExistingPeers = async (data: {
       roomSessionId: string;
       peers: Array<{
@@ -545,6 +569,8 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
     socket.on('webrtc:ice_candidate', handleIceCandidate);
     socket.on('webrtc:media_state', handleMediaState);
     socket.on('webrtc:peer_left', handlePeerLeft);
+    socket.on('consultation:call_ended', handleCallEndedSignal);
+    socket.on('connect', handleSocketReconnect);
 
     startLocalAndSignal();
 
@@ -557,6 +583,8 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       socket.off('webrtc:ice_candidate', handleIceCandidate);
       socket.off('webrtc:media_state', handleMediaState);
       socket.off('webrtc:peer_left', handlePeerLeft);
+      socket.off('consultation:call_ended', handleCallEndedSignal);
+      socket.off('connect', handleSocketReconnect);
 
       socket.emit('leave_consultation_room', roomName);
       cleanupPeers();
@@ -613,8 +641,13 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
     }
     const camTrack = localStreamRef.current?.getVideoTracks()[0] || null;
     peerConnectionsRef.current.forEach((pc) => {
-      const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
-      if (sender && camTrack) {
+      const videoTransceiver = pc
+        .getTransceivers()
+        .find((t) => t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video');
+      const sender =
+        videoTransceiver?.sender ||
+        pc.getSenders().find((s) => s.track?.kind === 'video');
+      if (sender) {
         sender.replaceTrack(camTrack).catch(() => {});
       }
     });
@@ -632,7 +665,11 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       await stopScreenShare();
       return;
     }
-    if (!navigator.mediaDevices?.getDisplayMedia) return;
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setMediaNotice('Screen sharing is not supported on this browser or device.');
+      return;
+    }
+    setMediaNotice(null);
     try {
       const displayStream = await navigator.mediaDevices.getDisplayMedia({
         video: true,
@@ -647,7 +684,12 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       };
 
       peerConnectionsRef.current.forEach((pc) => {
-        const sender = pc.getSenders().find((s) => s.track?.kind === 'video');
+        const videoTransceiver = pc
+          .getTransceivers()
+          .find((t) => t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video');
+        const sender =
+          videoTransceiver?.sender ||
+          pc.getSenders().find((s) => s.track?.kind === 'video');
         if (sender) {
           sender.replaceTrack(screenTrack).catch(() => {});
         }
@@ -682,7 +724,8 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       });
       const newVideoTrack = newCamStream.getVideoTracks()[0];
       if (!newVideoTrack) return;
-      newVideoTrack.enabled = videoEnabled;
+      newVideoTrack.enabled = true;
+      setVideoEnabled(true);
 
       const prevStream = localStreamRef.current;
       const existingAudioTracks = prevStream ? prevStream.getAudioTracks() : [];
@@ -696,7 +739,7 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       setSelectedCameraId(newDeviceId);
 
       // Hot-swap video track across all connected peers without dropping the call
-      for (const pc of peerConnectionsRef.current.values()) {
+      for (const [peerSocketId, pc] of peerConnectionsRef.current.entries()) {
         const videoTransceiver = pc
           .getTransceivers()
           .find((t) => t.sender.track?.kind === 'video' || t.receiver.track?.kind === 'video');
@@ -704,6 +747,15 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
           await videoTransceiver.sender.replaceTrack(newVideoTrack);
         } else {
           pc.addTrack(newVideoTrack, updatedStream);
+          if (tokenDataRef.current) {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            getSocket().emit('webrtc:offer', {
+              targetSocketId: peerSocketId,
+              roomSessionId: tokenDataRef.current.roomName,
+              sdp: pc.localDescription,
+            });
+          }
         }
       }
 
@@ -734,7 +786,8 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       });
       const newAudioTrack = newMicStream.getAudioTracks()[0];
       if (!newAudioTrack) return;
-      newAudioTrack.enabled = audioEnabled;
+      newAudioTrack.enabled = true;
+      setAudioEnabled(true);
 
       const prevStream = localStreamRef.current;
       const existingVideoTracks = prevStream ? prevStream.getVideoTracks() : [];
@@ -748,7 +801,7 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       setSelectedMicId(newDeviceId);
 
       // Hot-swap microphone track across all connected peers without dropping the call
-      for (const pc of peerConnectionsRef.current.values()) {
+      for (const [peerSocketId, pc] of peerConnectionsRef.current.entries()) {
         const audioTransceiver = pc
           .getTransceivers()
           .find((t) => t.sender.track?.kind === 'audio' || t.receiver.track?.kind === 'audio');
@@ -756,6 +809,15 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
           await audioTransceiver.sender.replaceTrack(newAudioTrack);
         } else {
           pc.addTrack(newAudioTrack, updatedStream);
+          if (tokenDataRef.current) {
+            const offer = await pc.createOffer();
+            await pc.setLocalDescription(offer);
+            getSocket().emit('webrtc:offer', {
+              targetSocketId: peerSocketId,
+              roomSessionId: tokenDataRef.current.roomName,
+              sdp: pc.localDescription,
+            });
+          }
         }
       }
 
@@ -1064,13 +1126,41 @@ export const TeleConsultVideoRoom: React.FC<TeleConsultVideoRoomProps> = ({
       )}
 
       {/* Clinical Video Controls Bar */}
+      {remoteEndedBanner && (
+        <div className="px-4 py-2.5 bg-amber-950/90 border-t border-amber-700/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
+          <div className="flex items-center gap-2 font-medium">
+            <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+            <span>{remoteEndedBanner}</span>
+          </div>
+          {onCallEnded && (
+            <button
+              type="button"
+              onClick={onCallEnded}
+              className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs cursor-pointer"
+            >
+              Close Video View
+            </button>
+          )}
+        </div>
+      )}
       <div className="px-4 py-3 bg-slate-900 border-t border-slate-800 flex flex-wrap items-center justify-between gap-3">
         <div className="hidden sm:flex items-center space-x-1.5 text-[11px] text-slate-400">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 flex-shrink-0" />
           <span>{hasRemoteStream ? 'WebRTC DTLS-SRTP Connected' : 'Encrypted Signaling Active'}</span>
         </div>
 
-        <div className="flex items-center justify-center gap-2 mx-auto sm:mx-0">
+        <div className="flex flex-wrap items-center justify-center gap-2 mx-auto sm:mx-0">
+          {!localStream && (
+            <button
+              type="button"
+              onClick={() => setReconnectSeed((s) => s + 1)}
+              className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white cursor-pointer"
+              title="Retry camera and microphone permissions"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry Mic/Cam</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={toggleAudio}

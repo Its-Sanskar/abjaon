@@ -21,6 +21,7 @@ import { DoctorWaitingQueuePage } from './pages/doctor/DoctorWaitingQueuePage';
 import { DoctorCompletedConsultationsPage } from './pages/doctor/DoctorCompletedConsultationsPage';
 import { AdminDashboard } from './pages/admin/AdminDashboard';
 import { DevProgressPage } from './pages/shared/DevProgressPage';
+import { RoleProfilePage } from './pages/shared/RoleProfilePage';
 import { UserRole } from '../shared/enums';
 
 const queryClient = new QueryClient({
@@ -177,6 +178,14 @@ export const App: React.FC = () => {
                   </ProtectedRoute>
                 }
               />
+              <Route
+                path="/clinic/profile"
+                element={
+                  <ProtectedRoute allowedRoles={[UserRole.CLINIC_STAFF, UserRole.CLINIC_ADMIN, UserRole.MASTER_ADMIN]}>
+                    <RoleProfilePage />
+                  </ProtectedRoute>
+                }
+              />
 
               {/* Doctor Routes */}
               <Route
@@ -200,6 +209,14 @@ export const App: React.FC = () => {
                 element={
                   <ProtectedRoute allowedRoles={[UserRole.DOCTOR, UserRole.MASTER_ADMIN]}>
                     <DoctorCompletedConsultationsPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/doctor/profile"
+                element={
+                  <ProtectedRoute allowedRoles={[UserRole.DOCTOR, UserRole.MASTER_ADMIN]}>
+                    <RoleProfilePage />
                   </ProtectedRoute>
                 }
               />
@@ -234,6 +251,14 @@ export const App: React.FC = () => {
                 element={
                   <ProtectedRoute allowedRoles={[UserRole.MASTER_ADMIN]}>
                     <AdminDashboard />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/admin/profile"
+                element={
+                  <ProtectedRoute allowedRoles={[UserRole.MASTER_ADMIN]}>
+                    <RoleProfilePage />
                   </ProtectedRoute>
                 }
               />

@@ -23,7 +23,9 @@ import {
   IndianRupee,
   Search,
   Users,
+  X,
 } from 'lucide-react';
+import { formatAppointmentDateLabel } from '../../utils/date';
 
 function formatDoctorTitle(name?: string): string {
   if (!name) return 'Doctor';
@@ -238,11 +240,12 @@ export const ClinicDetailPage: React.FC = () => {
 
             <button
               type="button"
+              disabled={doctors.length === 0}
               onClick={() => navigate(`/patient/book?clinicId=${clinic.id}`)}
-              className="inline-flex items-center justify-center space-x-2 px-5 py-3 bg-teal-500 hover:bg-teal-400 text-slate-950 font-extrabold text-sm rounded-xl shadow-lg transition-all cursor-pointer w-full sm:w-auto flex-shrink-0"
+              className="inline-flex items-center justify-center space-x-2 px-5 py-3 bg-teal-500 hover:bg-teal-400 text-slate-950 font-extrabold text-sm rounded-xl shadow-lg transition-all cursor-pointer w-full sm:w-auto flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <Calendar className="w-4 h-4" />
-              <span>Book a Session</span>
+              <span>{doctors.length === 0 ? 'No Specialists Assigned' : 'Book a Session'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -445,12 +448,18 @@ export const ClinicDetailPage: React.FC = () => {
                       {doc.upcomingSlotsPreview && doc.upcomingSlotsPreview.length > 0 && (
                         <div className="flex flex-wrap gap-1.5">
                           {doc.upcomingSlotsPreview.slice(0, 3).map((slot: any) => (
-                            <span
+                            <button
                               key={slot.slotId}
-                              className="px-2 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 text-[11px] font-mono font-semibold"
+                              type="button"
+                              onClick={() =>
+                                navigate(
+                                  `/patient/book?clinicId=${clinic.id}&doctorId=${doc.id}&slotDate=${slot.slotDate}&slotId=${slot.slotId}`
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-[11px] font-mono font-semibold transition-colors cursor-pointer"
                             >
-                              {slot.slotDate.slice(5)} • {slot.startTime}
-                            </span>
+                              {formatAppointmentDateLabel(slot.slotDate)} • {slot.startTime}
+                            </button>
                           ))}
                         </div>
                       )}
@@ -542,18 +551,28 @@ export const ClinicDetailPage: React.FC = () => {
 
         {reviewFeedback && (
           <div
-            className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center space-x-2 ${
+            className={`p-3.5 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
               reviewFeedback.type === 'success'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                 : 'bg-rose-50 border-rose-200 text-rose-800'
             }`}
           >
-            {reviewFeedback.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
-            ) : (
-              <AlertCircle className="w-4 h-4 flex-shrink-0" />
-            )}
-            <span>{reviewFeedback.message}</span>
+            <div className="flex items-center space-x-2">
+              {reviewFeedback.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 flex-shrink-0" />
+              ) : (
+                <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              )}
+              <span>{reviewFeedback.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setReviewFeedback(null)}
+              className="p-1 rounded hover:bg-black/5 cursor-pointer"
+              aria-label="Dismiss review notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -761,10 +780,11 @@ export const ClinicDetailPage: React.FC = () => {
 
         <button
           type="button"
+          disabled={doctors.length === 0}
           onClick={() => navigate(`/patient/book?clinicId=${clinic.id}`)}
-          className="inline-flex items-center justify-center space-x-2 px-6 py-3 bg-white hover:bg-teal-50 text-teal-900 font-extrabold text-sm rounded-xl shadow-md transition-all cursor-pointer whitespace-nowrap w-full sm:w-auto"
+          className="inline-flex items-center justify-center space-x-2 px-6 py-3 bg-white hover:bg-teal-50 text-teal-900 font-extrabold text-sm rounded-xl shadow-md transition-all cursor-pointer whitespace-nowrap w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
         >
-          <span>Book a Session</span>
+          <span>{doctors.length === 0 ? 'No Specialists Yet' : 'Book a Session'}</span>
           <ArrowRight className="w-4 h-4" />
         </button>
       </div>

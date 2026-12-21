@@ -5,6 +5,9 @@ import api from '../../services/api';
 import { DoctorConsultationRoom } from './DoctorConsultationRoom';
 import { VideoRoomGrant } from '../../components/consultation/TeleConsultVideoRoom';
 import { parseJsonObject, parseJsonArray, formatWaitDuration } from './doctor-utils';
+import { ConfirmModal } from '../../components/ui/ConfirmModal';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
+import { formatAppointmentDateLabel } from '../../utils/date';
 import {
   Clock,
   Video,
@@ -26,11 +29,13 @@ export const DoctorWaitingQueuePage: React.FC = () => {
 
   const [activeAppointment, setActiveAppointment] = useState<any>(null);
   const [activeTokenData, setActiveTokenData] = useState<VideoRoomGrant | null>(null);
+  const [connectingAppointmentId, setConnectingAppointmentId] = useState<string | null>(null);
+  const [noShowTarget, setNoShowTarget] = useState<any>(null);
   const [selectedClinicId, setSelectedClinicId] = useState<string>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  const { data: queueData, isLoading } = useQuery({
+  const { data: queueData, isLoading, isError, refetch } = useQuery({
     queryKey: ['doctor-queue'],
     queryFn: async () => {
       const res: any = await api.get('/doctors/queue');
@@ -79,20 +84,30 @@ export const DoctorWaitingQueuePage: React.FC = () => {
 
   const startConsultMutation = useMutation({
     mutationFn: async (appointmentId: string) => {
+      setConnectingAppointmentId(appointmentId);
       const res: any = await api.post(`/consultations/${appointmentId}/token`);
       return res?.data;
     },
-    onSuccess: (data, appointmentId) => {
+    onSuccess: async (data, appointmentId) => {
       setFeedback(null);
-      const target = waitingQueue.find((a) => a.id === appointmentId);
+      let target = waitingQueue.find((a) => a.id === appointmentId);
+      if (!target) {
+        const fresh = await refetch();
+        target = (fresh.data?.waitingQueue || []).find((a: any) => a.id === appointmentId);
+      }
       if (target) {
         setActiveTokenData(data || null);
         setActiveAppointment(target);
+      } else {
+        setFeedback({ type: 'error', message: 'Queue updated. Please select the patient again.' });
       }
       queryClient.invalidateQueries({ queryKey: ['doctor-queue'] });
     },
     onError: (err: any) => {
       setFeedback({ type: 'error', message: err?.message || 'Unable to connect to consultation room.' });
+    },
+    onSettled: () => {
+      setConnectingAppointmentId(null);
     },
   });
 
@@ -118,11 +133,13 @@ export const DoctorWaitingQueuePage: React.FC = () => {
         onExit={() => {
           setActiveAppointment(null);
           setActiveTokenData(null);
+          queryClient.invalidateQueries({ queryKey: ['doctor-queue'] });
         }}
         onFinalized={(msg) => {
           setActiveAppointment(null);
           setActiveTokenData(null);
           setFeedback({ type: 'success', message: msg });
+          queryClient.invalidateQueries({ queryKey: ['doctor-queue'] });
         }}
       />
     );
@@ -155,6 +172,13 @@ export const DoctorWaitingQueuePage: React.FC = () => {
           </button>
         )}
       </div>
+
+      {isError && (
+        <QueryErrorBanner
+          message="Unable to load waiting queue. Check your network and retry."
+          onRetry={() => refetch()}
+        />
+      )}
 
       {feedback && (
         <div
@@ -330,15 +354,7 @@ export const DoctorWaitingQueuePage: React.FC = () => {
                     <button
                       type="button"
                       disabled={noShowMutation.isPending}
-                      onClick={() => {
-                        if (
-                          window.confirm(
-                            `Mark ${apt.patient?.fullName} (Token #${apt.queueNumber || 1}) as No-Show?`
-                          )
-                        ) {
-                          noShowMutation.mutate(apt.id);
-                        }
-                      }}
+                      onClick={() => setNoShowTarget(apt)}
                       className="inline-flex items-center space-x-1.5 px-3 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50"
                     >
                       <UserX className="w-3.5 h-3.5" />
@@ -347,7 +363,7 @@ export const DoctorWaitingQueuePage: React.FC = () => {
 
                     <button
                       type="button"
-                      disabled={startConsultMutation.isPending}
+                      disabled={connectingAppointmentId === apt.id}
                       onClick={() => startConsultMutation.mutate(apt.id)}
                       className={`inline-flex items-center space-x-2 px-4 py-2 rounded-xl text-white text-xs font-bold shadow-sm cursor-pointer whitespace-nowrap disabled:opacity-50 ${
                         isInCall
@@ -356,7 +372,13 @@ export const DoctorWaitingQueuePage: React.FC = () => {
                       }`}
                     >
                       <Video className="w-4 h-4" />
-                      <span>{isInCall ? 'Resume Live Call' : 'Start Video Consultation'}</span>
+                      <span>
+                        {connectingAppointmentId === apt.id
+                          ? 'Connecting...'
+                          : isInCall
+                          ? 'Resume Live Call'
+                          : 'Start Video Consultation'}
+                      </span>
                     </button>
                   </div>
                 </div>
@@ -390,8 +412,8 @@ export const DoctorWaitingQueuePage: React.FC = () => {
                           </span>
                         </span>
                         <span>
-                          Slot: <strong>{apt.slot?.slotDate}</strong> at {apt.slot?.startTime} -{' '}
-                          {apt.slot?.endTime}
+                          Slot: <strong>{formatAppointmentDateLabel(apt.slot?.slotDate)}</strong> ({apt.slot?.slotDate}) at{' '}
+                          {apt.slot?.startTime} - {apt.slot?.endTime}
                         </span>
                         {apt.patient?.user?.phone && (
                           <span className="inline-flex items-center space-x-1 text-slate-500">
@@ -408,7 +430,7 @@ export const DoctorWaitingQueuePage: React.FC = () => {
                     </div>
 
                     {/* Medical Alerts */}
-                    {(allergies.length > 0 || conditions.length > 0) && (
+                    {(allergies.length > 0 || conditions.length > 0 || apt.patient?.emergencyMedicalNotes) && (
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                         <ShieldAlert className="w-3.5 h-3.5 text-rose-600" />
                         {allergies.map((al, idx) => (
@@ -427,6 +449,11 @@ export const DoctorWaitingQueuePage: React.FC = () => {
                             Condition: {cond}
                           </span>
                         ))}
+                        {apt.patient?.emergencyMedicalNotes && (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300 font-semibold">
+                            Note: {apt.patient.emergencyMedicalNotes}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
@@ -470,6 +497,22 @@ export const DoctorWaitingQueuePage: React.FC = () => {
           })}
         </div>
       )}
+      <ConfirmModal
+        isOpen={Boolean(noShowTarget)}
+        title="Mark Patient as No-Show?"
+        message={`Are you sure you want to mark ${noShowTarget?.patient?.fullName || 'this patient'} (Token #${noShowTarget?.queueNumber || 1}) as No-Show? This removes them from the active waiting queue.`}
+        confirmLabel="Mark No-Show"
+        tone="danger"
+        isPending={noShowMutation.isPending}
+        onCancel={() => setNoShowTarget(null)}
+        onConfirm={() => {
+          if (noShowTarget) {
+            noShowMutation.mutate(noShowTarget.id, {
+              onSettled: () => setNoShowTarget(null),
+            });
+          }
+        }}
+      />
     </div>
   );
 };

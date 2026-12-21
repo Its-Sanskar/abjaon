@@ -1,6 +1,8 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AuthSessionUser } from '../../shared/types.js';
 import api from '../services/api.js';
+import { resetSocket } from '../services/socket.js';
 
 interface AuthContextType {
   user: AuthSessionUser | null;
@@ -14,6 +16,7 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const queryClient = useQueryClient();
   const [user, setUser] = useState<AuthSessionUser | null>(null);
   const [token, setToken] = useState<string | null>(() => localStorage.getItem('accessToken'));
   const [isLoading, setIsLoading] = useState(true);
@@ -30,11 +33,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (response?.data?.user) {
         setUser(response.data.user);
       }
-    } catch (e) {
-      console.warn('Session check failed or expired');
-      localStorage.removeItem('accessToken');
-      setUser(null);
-      setToken(null);
+    } catch (e: any) {
+      const status = e?.response?.status ?? e?.statusCode;
+      const code = e?.code;
+      // Only wipe stored session on explicit auth failure, not transient network outages
+      if (
+        status === 401 ||
+        status === 403 ||
+        code === 'UNAUTHORIZED' ||
+        code === 'INVALID_TOKEN' ||
+        code === 'ACCOUNT_INACTIVE' ||
+        code === 'USER_NOT_FOUND'
+      ) {
+        localStorage.removeItem('accessToken');
+        resetSocket();
+        queryClient.clear();
+        setUser(null);
+        setToken(null);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -45,6 +61,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const login = (newToken: string, newUser: AuthSessionUser) => {
+    resetSocket();
+    queryClient.clear();
     localStorage.setItem('accessToken', newToken);
     setToken(newToken);
     setUser(newUser);
@@ -55,6 +73,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await api.post('/auth/logout');
     } catch (e) {}
     localStorage.removeItem('accessToken');
+    resetSocket();
+    queryClient.clear();
     setToken(null);
     setUser(null);
   };

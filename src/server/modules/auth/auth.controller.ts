@@ -6,6 +6,8 @@ import {
   verifyOtpSchema,
   registerClinicSchema,
   registerDoctorSchema,
+  updateProfileSchema,
+  changePasswordSchema,
 } from './auth.schemas.js';
 import { sendSuccess, sendError } from '../../utils/response.util.js';
 import { RequestWithId } from '../../middlewares/request-logger.js';
@@ -80,6 +82,43 @@ export class AuthController {
       }
       const context = await authService.getSessionContext(req.user.userId);
       return sendSuccess(res, context, 200);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async updateProfile(req: RequestWithId, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) {
+        return sendError(res, 'UNAUTHORIZED', 'Not authenticated', 401);
+      }
+      const validated = updateProfileSchema.parse(req.body);
+      const context = await authService.updateProfile(req.user.userId, validated, {
+        ip: req.ip,
+        userAgent: req.headers['user-agent'],
+      });
+      return sendSuccess(res, context, 200);
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  async changePassword(req: RequestWithId, res: Response, next: NextFunction) {
+    try {
+      if (!req.user) {
+        return sendError(res, 'UNAUTHORIZED', 'Not authenticated', 401);
+      }
+      const validated = changePasswordSchema.parse(req.body);
+      const result = await authService.changePassword(
+        req.user.userId,
+        validated.currentPassword,
+        validated.newPassword,
+        {
+          ip: req.ip,
+          userAgent: req.headers['user-agent'],
+        }
+      );
+      return sendSuccess(res, result, 200);
     } catch (error) {
       next(error);
     }

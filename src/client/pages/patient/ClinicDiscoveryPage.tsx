@@ -16,6 +16,7 @@ import {
   Star,
   X,
 } from 'lucide-react';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
 
 function formatDoctorDisplayName(name?: string): string {
   if (!name) return 'Specialist Doctor';
@@ -70,7 +71,7 @@ export const ClinicDiscoveryPage: React.FC = () => {
     ? selectedOtherCityId || undefined
     : patientCityId || undefined;
 
-  const { data: clinicsData, isLoading } = useQuery({
+  const { data: clinicsData, isLoading, isError: clinicsError, refetch: refetchClinics } = useQuery({
     queryKey: [
       'clinics-search',
       searchTerm,
@@ -278,6 +279,11 @@ export const ClinicDiscoveryPage: React.FC = () => {
             </div>
           ))}
         </div>
+      ) : clinicsError ? (
+        <QueryErrorBanner
+          message="Could not load partner clinics right now."
+          onRetry={() => refetchClinics()}
+        />
       ) : clinics.length === 0 ? (
         <div className="p-10 text-center bg-white rounded-2xl border border-slate-200 text-slate-500 space-y-3">
           <Building2 className="w-9 h-9 text-slate-300 mx-auto" />
@@ -293,16 +299,32 @@ export const ClinicDiscoveryPage: React.FC = () => {
               </p>
             )}
           </div>
-          {!showOtherCities && patientCityId && (
-            <button
-              type="button"
-              onClick={() => setShowOtherCities(true)}
-              className="inline-flex items-center space-x-2 px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold shadow-sm cursor-pointer"
-            >
-              <Globe className="w-4 h-4" />
-              <span>Check Clinics in Other Cities</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            {(searchTerm || selectedService || selectedOtherCityId) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchTerm('');
+                  setSelectedService('');
+                  setSelectedOtherCityId('');
+                }}
+                className="inline-flex items-center space-x-1.5 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>Clear Search &amp; Filters</span>
+              </button>
+            )}
+            {!showOtherCities && patientCityId && (
+              <button
+                type="button"
+                onClick={() => setShowOtherCities(true)}
+                className="inline-flex items-center space-x-2 px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold shadow-sm cursor-pointer"
+              >
+                <Globe className="w-4 h-4" />
+                <span>Check Clinics in Other Cities</span>
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">

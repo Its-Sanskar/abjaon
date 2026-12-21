@@ -56,4 +56,28 @@ export const registerDoctorSchema = z.object({
   clinicId: z.string().optional().nullable(),
 });
 
+export const updateProfileSchema = z.object({
+  fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').optional(),
+  email: z.string().trim().email('Invalid email address').optional().nullable().or(z.literal('')),
+  phone: z.string().trim().min(10, 'Phone number must be at least 10 digits').optional(),
+  // Doctor profile fields
+  specialization: z.string().trim().min(2, 'Specialization must be at least 2 characters').optional(),
+  qualifications: z.string().trim().min(2, 'Qualifications must be at least 2 characters').optional(),
+  experienceYears: z.number().int().min(0).max(70).optional(),
+  consultationFee: z.number().min(0).max(50000).optional(),
+  bio: z.string().trim().max(1000).optional().nullable(),
+  // Clinic Staff / Clinic Admin fields
+  designation: z.string().trim().min(2, 'Designation must be at least 2 characters').optional(),
+  clinicPhone: z.string().trim().min(10, 'Clinic phone must be at least 10 digits').optional(),
+  clinicEmail: z.string().trim().email('Invalid clinic email address').optional().nullable().or(z.literal('')),
+  clinicAddressLine: z.string().trim().min(4, 'Clinic address must be at least 4 characters').optional(),
+  openingTime: z.string().regex(/^\d{2}:\d{2}$/, 'Opening time must be HH:MM').optional(),
+  closingTime: z.string().regex(/^\d{2}:\d{2}$/, 'Closing time must be HH:MM').optional(),
+});
+
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Current password is required'),
+  newPassword: z.string().min(8, 'New password must be at least 8 characters'),
+});
+
 

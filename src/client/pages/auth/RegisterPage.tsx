@@ -314,13 +314,31 @@ export const RegisterPage: React.FC = () => {
                 </ol>
               </div>
 
-              <div className="pt-2">
+              <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
+                <Link
+                  to="/application-status"
+                  state={{
+                    application: {
+                      status: 'PENDING_VERIFICATION',
+                      applicationType: 'DOCTOR',
+                      email: doctorForm.email.trim().toLowerCase(),
+                      phone: doctorForm.phone.trim(),
+                      doctorName: doctorSubmittedData.fullName,
+                      registrationNumber: doctorSubmittedData.registrationNumber,
+                      medicalCouncil: doctorSubmittedData.medicalCouncil,
+                      specialization: doctorSubmittedData.specialization,
+                    },
+                  }}
+                  className="inline-flex items-center space-x-2 py-2.5 px-5 rounded-xl text-sm font-semibold text-white bg-teal-600 hover:bg-teal-700 transition-all shadow-md"
+                >
+                  <span>Track Approval Status</span>
+                  <ArrowRight className="w-4 h-4" />
+                </Link>
                 <Link
                   to="/login"
-                  className="inline-flex items-center space-x-2 py-2.5 px-6 rounded-xl text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 transition-all shadow-md"
+                  className="inline-flex items-center space-x-2 py-2.5 px-5 rounded-xl text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 transition-all"
                 >
                   <span>Return to Sign In</span>
-                  <ArrowRight className="w-4 h-4" />
                 </Link>
               </div>
             </div>
@@ -721,7 +739,10 @@ export const RegisterPage: React.FC = () => {
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
           onClick={() => {
-            if (!verifyingOtp) setOtpModalOpen(false);
+            if (!verifyingOtp) {
+              setOtpModalOpen(false);
+              navigate('/patient/dashboard');
+            }
           }}
         >
           <div
@@ -737,10 +758,13 @@ export const RegisterPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={() => setOtpModalOpen(false)}
+                onClick={() => {
+                  setOtpModalOpen(false);
+                  navigate('/patient/dashboard');
+                }}
                 disabled={verifyingOtp}
-                aria-label="Close OTP verification"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+                aria-label="Skip verification and go to dashboard"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -755,21 +779,34 @@ export const RegisterPage: React.FC = () => {
               <input
                 type="text"
                 value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value)}
+                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                 placeholder="• • • • • •"
                 className="w-full text-center tracking-widest text-2xl font-bold py-2.5 border border-slate-300 rounded-xl focus:ring-2 focus:ring-teal-500 focus:outline-none"
                 maxLength={6}
                 autoFocus
               />
             </div>
-            <button
-              type="button"
-              onClick={handleVerifyOtp}
-              disabled={verifyingOtp || otpCode.trim().length < 4}
-              className="w-full py-2.5 bg-teal-600 text-white rounded-xl font-semibold hover:bg-teal-700 text-sm cursor-pointer disabled:opacity-50"
-            >
-              {verifyingOtp ? 'Verifying...' : 'Confirm & Continue'}
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={handleVerifyOtp}
+                disabled={verifyingOtp || otpCode.trim().length < 4}
+                className="w-full py-2.5 bg-teal-600 text-white rounded-xl font-semibold hover:bg-teal-700 text-sm cursor-pointer disabled:opacity-50"
+              >
+                {verifyingOtp ? 'Verifying...' : 'Confirm & Continue'}
+              </button>
+              <button
+                type="button"
+                disabled={verifyingOtp}
+                onClick={() => {
+                  setOtpModalOpen(false);
+                  navigate('/patient/dashboard');
+                }}
+                className="w-full py-2 text-xs font-semibold text-slate-500 hover:text-slate-800 transition-colors cursor-pointer"
+              >
+                Verify Later &amp; Go to Dashboard
+              </button>
+            </div>
           </div>
         </div>
       )}

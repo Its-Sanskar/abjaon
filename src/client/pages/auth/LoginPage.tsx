@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate, Link } from 'react-router-dom';
 import api from '../../services/api';
@@ -34,8 +34,19 @@ export const LoginPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
-  const { login } = useAuth();
+  const { login, user } = useAuth();
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (!user) return;
+    if (user.role === UserRole.PATIENT) navigate('/patient/dashboard', { replace: true });
+    else if (user.role === UserRole.DOCTOR) navigate('/doctor/dashboard', { replace: true });
+    else if (user.role === UserRole.CLINIC_STAFF || user.role === UserRole.CLINIC_ADMIN) {
+      navigate('/clinic/dashboard', { replace: true });
+    } else if (user.role === UserRole.MASTER_ADMIN) {
+      navigate('/admin/dashboard', { replace: true });
+    }
+  }, [user, navigate]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -246,14 +257,25 @@ export const LoginPage: React.FC = () => {
           </form>
 
           {/* Registration Navigation Prompt */}
-          <div className="mt-6 pt-5 border-t border-slate-100 text-center text-xs text-slate-600">
-            Don't have an account?{' '}
-            <Link
-              to="/register"
-              className="font-semibold text-teal-600 hover:text-teal-700 underline underline-offset-2"
-            >
-              Sign Up / Register
-            </Link>
+          <div className="mt-6 pt-5 border-t border-slate-100 text-center text-xs text-slate-600 space-y-2">
+            <div>
+              Don't have an account?{' '}
+              <Link
+                to="/register"
+                className="font-semibold text-teal-600 hover:text-teal-700 underline underline-offset-2"
+              >
+                Sign Up / Register
+              </Link>
+            </div>
+            <div>
+              Healthcare facility?{' '}
+              <Link
+                to="/register-clinic"
+                className="font-semibold text-indigo-600 hover:text-indigo-700 underline underline-offset-2"
+              >
+                Register Partner Clinic
+              </Link>
+            </div>
           </div>
 
           {/* Production Security & Compliance Notice */}
@@ -305,9 +327,9 @@ export const LoginPage: React.FC = () => {
               <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
                 <p className="font-semibold text-slate-800 mb-1">Patients</p>
                 <p>
-                  To protect your confidential Electronic Health Records (EHR), self-service reset is
-                  linked to your verified phone number. Contact your local clinic reception desk or
-                  call the 24/7 patient helpline to verify your identity.
+                  To protect your confidential Electronic Health Records (EHR), password recovery requires
+                  identity verification at your local AbjaOn partner clinic reception desk or via{' '}
+                  <span className="font-semibold text-slate-800">support@abjaon.com</span>.
                 </p>
               </div>
 

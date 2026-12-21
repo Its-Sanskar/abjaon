@@ -18,12 +18,36 @@ doctorRoutes.get('/', async (req: Request, res: Response, next: NextFunction) =>
     const doctors = await prisma.doctor.findMany({
       where: {
         isActive: true,
+        isVerified: true,
         deletedAt: null,
         ...(specialization ? { specialization: String(specialization) } : {}),
+        ...(cityId
+          ? {
+              clinicAssocs: {
+                some: {
+                  isActive: true,
+                  clinic: {
+                    cityId: String(cityId),
+                    isActive: true,
+                    isVerified: true,
+                    deletedAt: null,
+                  },
+                },
+              },
+            }
+          : {}),
       },
       include: {
         clinicAssocs: {
-          where: { isActive: true },
+          where: {
+            isActive: true,
+            clinic: {
+              isActive: true,
+              isVerified: true,
+              deletedAt: null,
+              ...(cityId ? { cityId: String(cityId) } : {}),
+            },
+          },
           include: { clinic: true },
         },
       },
@@ -71,9 +95,25 @@ doctorRoutes.get(
             status: {
               notIn: [AppointmentStatus.CANCELLED, AppointmentStatus.NO_SHOW],
             },
-            slot: {
-              slotDate: { gte: todayStr },
-            },
+            OR: [
+              {
+                slot: {
+                  slotDate: { gte: todayStr },
+                },
+              },
+              {
+                status: {
+                  in: [
+                    AppointmentStatus.CHECKED_IN,
+                    AppointmentStatus.WAITING,
+                    AppointmentStatus.DOCTOR_CONNECTED,
+                    AppointmentStatus.CONSULTATION_STARTED,
+                    AppointmentStatus.DIAGNOSTICS_PENDING,
+                    AppointmentStatus.REPORT_UPLOADED,
+                  ],
+                },
+              },
+            ],
           },
           include: {
             patient: {
@@ -125,7 +165,7 @@ doctorRoutes.get(
           a.status === AppointmentStatus.PATIENT_ARRIVED
       );
 
-      const completedToday = appointments.filter(
+      const completedToday = todayAppointments.filter(
         (a) =>
           a.status === AppointmentStatus.COMPLETED ||
           a.status === AppointmentStatus.CONSULTATION_COMPLETED ||

@@ -8,6 +8,7 @@ import { RequestWithId } from '../../middlewares/request-logger.js';
 import { UserRole, AppointmentStatus, DiagnosticStatus } from '../../../shared/enums.js';
 import { z } from 'zod';
 import { v4 as uuidv4 } from 'uuid';
+import { getClinicTodayDateString } from '../../utils/date-time.util.js';
 import {
   MAX_REPORT_FILE_BYTES,
   SAFE_MEDICAL_REPORT_SELECT,
@@ -47,6 +48,10 @@ diagnosticRoutes.get(
       const requestedClinicId = (role === UserRole.MASTER_ADMIN && req.query.clinicId)
         ? (req.query.clinicId as string)
         : clinicId;
+
+      if (!requestedClinicId) {
+        return sendError(res, 'CLINIC_REQUIRED', 'Clinic ID is required to view clinic diagnostic orders.', 400);
+      }
 
       const orders = await prisma.diagnosticRequest.findMany({
         where: {
@@ -112,6 +117,23 @@ diagnosticRoutes.post(
         return sendError(res, 'FORBIDDEN', 'Cannot upload report for another clinic\'s order.', 403);
       }
 
+      if (diagReq.status === DiagnosticStatus.CANCELLED) {
+        return sendError(res, 'INVALID_DIAGNOSTIC_STATE', 'Cannot upload a report for a cancelled diagnostic request.', 400);
+      }
+
+      const existingReport = await prisma.medicalReport.findUnique({
+        where: { diagnosticRequestId: diagReq.id },
+        select: { id: true },
+      });
+      if (existingReport) {
+        return sendError(
+          res,
+          'REPORT_ALREADY_EXISTS',
+          'A diagnostic report has already been uploaded for this test order.',
+          409
+        );
+      }
+
       let storedPayload;
       try {
         storedPayload = await storeDiagnosticReportBinary({
@@ -129,7 +151,7 @@ diagnosticRoutes.post(
         );
       }
 
-      const reportDate = validated.reportDate || new Date().toISOString().split('T')[0];
+      const reportDate = validated.reportDate || getClinicTodayDateString();
 
       const result = await prisma.$transaction(async (tx) => {
         // 1. Create Medical Report
@@ -168,7 +190,7 @@ diagnosticRoutes.post(
         const remainingPendingTests = await tx.diagnosticRequest.count({
           where: {
             appointmentId: diagReq.appointmentId,
-            status: { not: DiagnosticStatus.COMPLETED },
+            status: { notIn: [DiagnosticStatus.COMPLETED, DiagnosticStatus.CANCELLED] },
           },
         });
 
@@ -219,6 +241,14 @@ diagnosticRoutes.post(
 
         return report;
       });
+
+      const io = req.app.get('io');
+      if (io) {
+        const payload = { diagnosticRequestId: diagReq.id, appointmentId: diagReq.appointmentId, reportId: result.id };
+        io.to(`clinic_${diagReq.clinicId}`).emit('queue:updated', payload);
+        io.to(`doctor_${diagReq.doctorId}`).emit('queue:updated', payload);
+        io.to(`patient_${diagReq.patientId}`).emit('queue:updated', payload);
+      }
 
       return sendSuccess(res, result, 201);
     } catch (error) {

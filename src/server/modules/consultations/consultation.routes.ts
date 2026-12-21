@@ -1,4 +1,5 @@
 import { Router, Response, NextFunction, Request } from 'express';
+import crypto from 'crypto';
 import { AccessToken, WebhookReceiver } from 'livekit-server-sdk';
 import prisma from '../../config/prisma.js';
 import { sendSuccess, sendError } from '../../utils/response.util.js';
@@ -348,13 +349,25 @@ consultationRoutes.post(
         return sendError(res, 'FORBIDDEN', 'You are not the treating doctor for this appointment.', 403);
       }
 
+      if (
+        appointment.status === AppointmentStatus.CANCELLED ||
+        appointment.status === AppointmentStatus.NO_SHOW
+      ) {
+        return sendError(
+          res,
+          'INVALID_APPOINTMENT_STATE',
+          `Cannot finalize a ${appointment.status.toLowerCase()} appointment.`,
+          400
+        );
+      }
+
       const result = await prisma.$transaction(async (tx) => {
         // 1. Update or Create Consultation
         const consultation = await tx.consultation.upsert({
           where: { appointmentId: appointment.id },
           update: {
             chiefComplaint: validated.chiefComplaint,
-            symptomsJson: JSON.stringify(validated.symptoms),
+            symptomsJson: validated.symptoms,
             clinicalObservations: validated.clinicalObservations || null,
             doctorNotes: validated.doctorNotes || null,
             followUpInstructions: validated.followUpInstructions || null,
@@ -368,7 +381,7 @@ consultationRoutes.post(
             clinicId: appointment.clinicId,
             roomSessionId: `room_${appointment.clinicId.substring(0, 6)}_${appointment.id.substring(0, 8)}`,
             chiefComplaint: validated.chiefComplaint,
-            symptomsJson: JSON.stringify(validated.symptoms),
+            symptomsJson: validated.symptoms,
             clinicalObservations: validated.clinicalObservations || null,
             doctorNotes: validated.doctorNotes || null,
             followUpInstructions: validated.followUpInstructions || null,
@@ -377,7 +390,10 @@ consultationRoutes.post(
           },
         });
 
-        // 2. Create Diagnoses
+        // 2. Replace Diagnoses atomically to prevent duplicates on re-finalization
+        await tx.diagnosis.deleteMany({
+          where: { consultationId: consultation.id },
+        });
         for (const diag of validated.diagnoses) {
           await tx.diagnosis.create({
             data: {
@@ -412,7 +428,7 @@ consultationRoutes.post(
               },
             });
           } else {
-            const randSuffix = Math.random().toString(36).substring(2, 6).toUpperCase();
+            const randSuffix = crypto.randomBytes(3).toString('hex').toUpperCase();
             const prescriptionCode = `RX-${new Date().getFullYear()}${String(new Date().getMonth() + 1).padStart(2, '0')}-${randSuffix}`;
 
             prescription = await tx.prescription.create({
@@ -445,9 +461,20 @@ consultationRoutes.post(
           }
         }
 
-        // 4. Create Diagnostic Requests
-        const diagnosticRequests = [];
+        // 4. Create Diagnostic Requests (deduplicating against already-ordered tests)
+        const existingDiagRequests = await tx.diagnosticRequest.findMany({
+          where: {
+            appointmentId: appointment.id,
+            status: { not: DiagnosticStatus.CANCELLED },
+          },
+        });
+        const existingTestNames = new Set(existingDiagRequests.map((r) => r.testName.trim().toLowerCase()));
+
+        const createdDiagnosticRequests = [];
         for (const reqItem of validated.diagnosticRequests) {
+          if (existingTestNames.has(reqItem.testName.trim().toLowerCase())) {
+            continue;
+          }
           const diagReq = await tx.diagnosticRequest.create({
             data: {
               consultationId: consultation.id,
@@ -462,14 +489,20 @@ consultationRoutes.post(
               status: DiagnosticStatus.REQUESTED,
             },
           });
-          diagnosticRequests.push(diagReq);
+          createdDiagnosticRequests.push(diagReq);
         }
 
-        // 5. Update Appointment State
-        const hasDiagnostics = diagnosticRequests.length > 0;
+        // 5. Update Appointment State based on open diagnostic requests
+        const pendingDiagCount = await tx.diagnosticRequest.count({
+          where: {
+            appointmentId: appointment.id,
+            status: { notIn: [DiagnosticStatus.COMPLETED, DiagnosticStatus.CANCELLED] },
+          },
+        });
+        const hasDiagnostics = pendingDiagCount > 0;
         const nextStatus = hasDiagnostics ? AppointmentStatus.DIAGNOSTICS_PENDING : AppointmentStatus.COMPLETED;
 
-        const updatedAppointment = await tx.appointment.update({
+        await tx.appointment.update({
           where: { id: appointment.id },
           data: {
             status: nextStatus,
@@ -496,9 +529,17 @@ consultationRoutes.post(
           consultationId: consultation.id,
           prescriptionCode: prescription?.prescriptionCode,
           appointmentStatus: nextStatus,
-          diagnosticRequestsCount: diagnosticRequests.length,
+          diagnosticRequestsCount: existingDiagRequests.length + createdDiagnosticRequests.length,
         };
       });
+
+      const io = req.app.get('io');
+      if (io) {
+        const payload = { appointmentId: appointment.id, status: result.appointmentStatus };
+        io.to(`clinic_${appointment.clinicId}`).emit('queue:updated', payload);
+        io.to(`doctor_${appointment.doctorId}`).emit('queue:updated', payload);
+        io.to(`patient_${appointment.patientId}`).emit('queue:updated', payload);
+      }
 
       return sendSuccess(res, result, 200);
     } catch (error) {

@@ -3,14 +3,16 @@ import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { useAuth } from '../../context/AuthContext';
 import api from '../../services/api';
-import { FileText, Download, Pill, AlertCircle, X, ArrowRight } from 'lucide-react';
+import { FileText, Download, Pill, AlertCircle, X, ArrowRight, Search } from 'lucide-react';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
 
 export const MedicalRecordsPage: React.FC = () => {
   const { user } = useAuth();
   const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [timelineSearch, setTimelineSearch] = useState('');
 
-  const { data: timelineData, isLoading } = useQuery({
+  const { data: timelineData, isLoading, isError, refetch } = useQuery({
     queryKey: ['patient-timeline', user?.patientId],
     queryFn: async () => {
       if (!user?.patientId) return [];
@@ -21,6 +23,17 @@ export const MedicalRecordsPage: React.FC = () => {
   });
 
   const timeline: any[] = timelineData || [];
+  const q = timelineSearch.trim().toLowerCase();
+  const filteredTimeline = q
+    ? timeline.filter(
+        (ev) =>
+          ev.clinic?.name?.toLowerCase().includes(q) ||
+          ev.doctor?.fullName?.toLowerCase().includes(q) ||
+          ev.chiefComplaint?.toLowerCase().includes(q) ||
+          (ev.diagnoses || []).some((d: any) => d.diagnosisTitle?.toLowerCase().includes(q)) ||
+          (ev.prescription?.items || []).some((m: any) => m.medicineName?.toLowerCase().includes(q))
+      )
+    : timeline;
 
   const handleDownloadReport = async (reportId: string, _fileName: string) => {
     try {
@@ -42,12 +55,33 @@ export const MedicalRecordsPage: React.FC = () => {
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Longitudinal Medical History Timeline</h1>
-        <p className="text-sm text-slate-500 mt-1">
-          Chronological record of all physical clinic visits, remote doctor diagnoses, prescriptions, and verified diagnostic reports.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Longitudinal Medical History Timeline</h1>
+          <p className="text-sm text-slate-500 mt-1">
+            Chronological record of all physical clinic visits, remote doctor diagnoses, prescriptions, and verified diagnostic reports.
+          </p>
+        </div>
+        {timeline.length > 0 && (
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={timelineSearch}
+              onChange={(e) => setTimelineSearch(e.target.value)}
+              placeholder="Search doctor, diagnosis, Rx..."
+              className="w-full pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-teal-500 focus:outline-none"
+            />
+          </div>
+        )}
       </div>
+
+      {isError && (
+        <QueryErrorBanner
+          message="Could not load your medical timeline right now."
+          onRetry={() => refetch()}
+        />
+      )}
 
       {downloadError && (
         <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-center justify-between gap-3">
@@ -76,7 +110,7 @@ export const MedicalRecordsPage: React.FC = () => {
             </div>
           ))}
         </div>
-      ) : timeline.length === 0 ? (
+      ) : isError ? null : timeline.length === 0 ? (
         <div className="p-10 text-center bg-white rounded-2xl border border-slate-200 text-slate-500 space-y-3">
           <FileText className="w-10 h-10 text-slate-300 mx-auto" />
           <div className="text-sm font-bold text-slate-800">No medical consultation history yet</div>
@@ -91,9 +125,13 @@ export const MedicalRecordsPage: React.FC = () => {
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
+      ) : filteredTimeline.length === 0 ? (
+        <div className="p-8 text-center bg-white rounded-2xl border border-slate-200 text-xs text-slate-500">
+          No medical records match "{timelineSearch}".
+        </div>
       ) : (
         <div className="relative border-l-2 border-teal-200 ml-2.5 sm:ml-4 pl-5 sm:pl-6 space-y-8">
-          {timeline.map((event) => (
+          {filteredTimeline.map((event) => (
             <div key={event.id} className="relative">
               {/* Timeline Marker */}
               <div className="absolute -left-[29px] sm:-left-[33px] top-1.5 w-4 h-4 rounded-full bg-teal-500 border-4 border-white shadow-sm" />

@@ -16,19 +16,20 @@ adminRoutes.use(authenticate, requireRole([UserRole.MASTER_ADMIN]));
 adminRoutes.get('/analytics', async (req: RequestWithId, res: Response, next: NextFunction) => {
   try {
     const [totalPatients, totalClinics, totalDoctors, totalAppointments, totalConsultations, cities] = await Promise.all([
-      prisma.patient.count(),
-      prisma.clinic.count(),
-      prisma.doctor.count(),
+      prisma.patient.count({ where: { deletedAt: null } }),
+      prisma.clinic.count({ where: { isVerified: true, isActive: true, deletedAt: null } }),
+      prisma.doctor.count({ where: { isVerified: true, isActive: true, deletedAt: null } }),
       prisma.appointment.count(),
-      prisma.consultation.count(),
+      prisma.consultation.count({ where: { completedAt: { not: null } } }),
       prisma.city.findMany({
         where: {
           clinics: {
-            some: {},
+            some: { deletedAt: null },
           },
         },
         include: {
           clinics: {
+            where: { deletedAt: null },
             include: {
               appointments: true,
             },
@@ -42,7 +43,7 @@ adminRoutes.get('/analytics', async (req: RequestWithId, res: Response, next: Ne
       return {
         cityId: c.id,
         cityName: c.name,
-        activeClinics: c.clinics.filter((cl) => cl.isActive).length,
+        activeClinics: c.clinics.filter((cl) => cl.isVerified && cl.isActive && !cl.deletedAt).length,
         totalAppointments: appointmentsCount,
       };
     });
@@ -128,6 +129,17 @@ async function fetchClinicsByVerification(isVerified: boolean) {
     where: {
       isVerified,
       deletedAt: null,
+      ...(!isVerified
+        ? {
+            staff: {
+              some: {
+                user: {
+                  status: 'PENDING_VERIFICATION',
+                },
+              },
+            },
+          }
+        : {}),
     },
     include: {
       city: true,
@@ -320,6 +332,13 @@ async function fetchDoctorsByVerification(isVerified: boolean) {
     where: {
       isVerified,
       deletedAt: null,
+      ...(!isVerified
+        ? {
+            user: {
+              status: 'PENDING_VERIFICATION',
+            },
+          }
+        : {}),
     },
     include: {
       user: {
@@ -563,6 +582,7 @@ adminRoutes.get('/clinic-activity', async (req: RequestWithId, res: Response, ne
           },
           select: {
             id: true,
+            doctorId: true,
             slotDate: true,
             startTime: true,
             isBooked: true,
@@ -583,7 +603,9 @@ adminRoutes.get('/clinic-activity', async (req: RequestWithId, res: Response, ne
       totalClinics: clinics.length,
       activeClinics: clinics.filter((c) => c.isVerified && c.isActive).length,
       pausedClinics: clinics.filter((c) => c.isVerified && !c.isActive).length,
-      pendingClinics: clinics.filter((c) => !c.isVerified).length,
+      pendingClinics: clinics.filter(
+        (c) => !c.isVerified && c.staff.some((s) => s.user.status === 'PENDING_VERIFICATION')
+      ).length,
       clinicsWithBookings: 0,
       totalBookings: 0,
       liveQueueCount: 0,
@@ -596,10 +618,12 @@ adminRoutes.get('/clinic-activity', async (req: RequestWithId, res: Response, ne
       const activeDoctors = c.doctorAssocs.filter(
         (da) => da.isActive && da.doctor.isVerified && da.doctor.isActive && !da.doctor.deletedAt
       );
+      const activeDoctorIds = new Set(activeDoctors.map((da) => da.doctorId));
 
       let upcomingOpenSlotsCount = 0;
       let bookedUpcomingSlotsCount = 0;
       for (const s of c.slots) {
+        if (!activeDoctorIds.has(s.doctorId)) continue;
         if (!isSlotInFuture(s.slotDate, s.startTime, now)) continue;
         if (s.isBooked) bookedUpcomingSlotsCount += 1;
         else upcomingOpenSlotsCount += 1;
@@ -625,7 +649,7 @@ adminRoutes.get('/clinic-activity', async (req: RequestWithId, res: Response, ne
       let totalRevenue = 0;
 
       for (const apt of c.appointments) {
-        if (apt.slot?.slotDate === todayStr && apt.status !== AppointmentStatus.CANCELLED) {
+        if (apt.slot?.slotDate === todayStr && apt.status !== AppointmentStatus.CANCELLED && apt.status !== AppointmentStatus.NO_SHOW) {
           todayBookingsCount += 1;
         }
         if (activeStatuses.has(apt.status)) upcomingBookedCount += 1;
@@ -641,7 +665,11 @@ adminRoutes.get('/clinic-activity', async (req: RequestWithId, res: Response, ne
           cancelledCount += 1;
         }
 
-        if (apt.status !== AppointmentStatus.CANCELLED && apt.invoice) {
+        if (
+          apt.status !== AppointmentStatus.CANCELLED &&
+          apt.status !== AppointmentStatus.NO_SHOW &&
+          apt.invoice
+        ) {
           totalRevenue += apt.invoice.totalAmount || 0;
         }
       }

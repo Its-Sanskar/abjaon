@@ -1,11 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { getSocket } from '../../services/socket';
 import { TeleConsultVideoRoom } from '../../components/consultation/TeleConsultVideoRoom';
+import { ConfirmModal } from '../../components/ui/ConfirmModal';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
+import { getClinicTodayDate } from '../../utils/date';
 import {
   Users,
   Clock,
@@ -30,7 +33,7 @@ import {
   FileText,
   Download,
 } from 'lucide-react';
-import { AppointmentStatus } from '../../../shared/enums';
+import { AppointmentStatus, DiagnosticStatus } from '../../../shared/enums';
 
 type ClinicView = 'OVERVIEW' | 'QUEUE' | 'DIAGNOSTICS' | 'DOCTORS';
 type QueueFilter = 'ALL' | 'TODAY' | 'UPCOMING' | 'BOOKED' | 'WAITING' | 'IN_CONSULT' | 'COMPLETED';
@@ -40,6 +43,7 @@ export const ClinicDashboard: React.FC = () => {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const location = useLocation();
+  const navigate = useNavigate();
 
   // Live Clinic Video Booth & Incoming Call state
   const [activeBoothCall, setActiveBoothCall] = useState<any>(null);
@@ -71,6 +75,11 @@ export const ClinicDashboard: React.FC = () => {
     null
   );
   const [doctorModalError, setDoctorModalError] = useState<string | null>(null);
+  const [walkInModalError, setWalkInModalError] = useState<string | null>(null);
+  const [walkInAssignAfterSave, setWalkInAssignAfterSave] = useState(false);
+  const [checkInModalError, setCheckInModalError] = useState<string | null>(null);
+  const [slotModalError, setSlotModalError] = useState<string | null>(null);
+  const [confirmRemoveDoctor, setConfirmRemoveDoctor] = useState<{ id: string; name: string } | null>(null);
   const [reportFile, setReportFile] = useState<File | null>(null);
   const [uploadModalError, setUploadModalError] = useState<string | null>(null);
   const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
@@ -118,20 +127,20 @@ export const ClinicDashboard: React.FC = () => {
 
   const [slotMode, setSlotMode] = useState<'single' | 'batch'>('batch');
   const [slotForm, setSlotForm] = useState({
-    slotDate: new Date().toISOString().split('T')[0],
+    slotDate: getClinicTodayDate(),
     startTime: '10:00',
     endTime: '10:30',
   });
   const [batchSlotForm, setBatchSlotForm] = useState({
-    startDate: new Date().toISOString().split('T')[0],
+    startDate: getClinicTodayDate(),
     days: 5,
     startTime: '09:00',
     endTime: '13:00',
     slotDurationMinutes: 30,
   });
 
-  // 1. Fetch Today's Appointments & Queue
-  const { data: todayData, isLoading } = useQuery({
+  // 1. Fetch Today's & Upcoming Appointments & Queue
+  const { data: todayData, isLoading, isError: queueError, refetch: refetchQueue } = useQuery({
     queryKey: ['clinic-today-ops'],
     queryFn: async () => {
       const res: any = await api.get('/clinic-operations/today');
@@ -141,7 +150,12 @@ export const ClinicDashboard: React.FC = () => {
   });
 
   // 2. Fetch Clinic Diagnostic Orders
-  const { data: diagnosticOrdersData, isLoading: loadingDiagnostics } = useQuery({
+  const {
+    data: diagnosticOrdersData,
+    isLoading: loadingDiagnostics,
+    isError: diagnosticsError,
+    refetch: refetchDiagnostics,
+  } = useQuery({
     queryKey: ['clinic-diagnostic-orders'],
     queryFn: async () => {
       const res: any = await api.get('/diagnostics/clinic-orders');
@@ -151,7 +165,12 @@ export const ClinicDashboard: React.FC = () => {
   });
 
   // 3. Fetch Clinic Doctors
-  const { data: clinicDoctorsData, isLoading: loadingDoctors } = useQuery({
+  const {
+    data: clinicDoctorsData,
+    isLoading: loadingDoctors,
+    isError: doctorsError,
+    refetch: refetchDoctors,
+  } = useQuery({
     queryKey: ['clinic-doctors'],
     queryFn: async () => {
       const res: any = await api.get('/clinic-operations/doctors');
@@ -161,7 +180,7 @@ export const ClinicDashboard: React.FC = () => {
   });
 
   // 4. Fetch Available Verified Network Doctors
-  const { data: availableDoctorsData } = useQuery({
+  const { data: availableDoctorsData, isLoading: loadingAvailableDoctors } = useQuery({
     queryKey: ['clinic-available-doctors'],
     queryFn: async () => {
       const res: any = await api.get('/clinic-operations/available-doctors');
@@ -170,11 +189,14 @@ export const ClinicDashboard: React.FC = () => {
     enabled: addDoctorModalOpen,
   });
 
-  // Subscribe to Socket.IO clinic room for instant doctor incoming call notifications
+  // Subscribe to Socket.IO clinic room for instant doctor incoming call & queue updates
   useEffect(() => {
     if (!user?.clinicId) return;
     const socket = getSocket();
-    socket.emit('join_clinic_room', user.clinicId);
+    const joinClinicRoom = () => {
+      socket.emit('join_clinic_room', user.clinicId);
+    };
+    joinClinicRoom();
 
     const handleCallStarted = (payload: any) => {
       setIncomingCall(payload);
@@ -183,17 +205,51 @@ export const ClinicDashboard: React.FC = () => {
 
     const handleCallEnded = (payload: any) => {
       setIncomingCall((prev: any) => (prev?.appointmentId === payload?.appointmentId ? null : prev));
+      setActiveBoothCall((prev: any) => (prev?.id === payload?.appointmentId ? null : prev));
       queryClient.invalidateQueries({ queryKey: ['clinic-today-ops'] });
     };
 
+    const handleQueueUpdated = () => {
+      queryClient.invalidateQueries({ queryKey: ['clinic-today-ops'] });
+      queryClient.invalidateQueries({ queryKey: ['clinic-diagnostic-orders'] });
+    };
+
+    socket.on('connect', joinClinicRoom);
     socket.on('consultation:call_started', handleCallStarted);
     socket.on('consultation:call_ended', handleCallEnded);
+    socket.on('queue:updated', handleQueueUpdated);
 
     return () => {
+      socket.off('connect', joinClinicRoom);
       socket.off('consultation:call_started', handleCallStarted);
       socket.off('consultation:call_ended', handleCallEnded);
+      socket.off('queue:updated', handleQueueUpdated);
     };
   }, [user?.clinicId, queryClient]);
+
+  useEffect(() => {
+    const anyModalOpen =
+      walkInModalOpen || Boolean(checkInModalData) || addDoctorModalOpen || Boolean(slotModalDoctor);
+    if (!anyModalOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (slotModalDoctor) {
+        setSlotModalDoctor(null);
+        setSlotModalError(null);
+      } else if (addDoctorModalOpen) {
+        setAddDoctorModalOpen(false);
+        setDoctorModalError(null);
+      } else if (checkInModalData) {
+        setCheckInModalData(null);
+        setCheckInModalError(null);
+      } else if (walkInModalOpen) {
+        setWalkInModalOpen(false);
+        setWalkInModalError(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [walkInModalOpen, checkInModalData, addDoctorModalOpen, slotModalDoctor]);
 
   const appointments: any[] = todayData?.appointments || [];
   const summary = todayData?.summary || {};
@@ -202,10 +258,13 @@ export const ClinicDashboard: React.FC = () => {
   const upcomingBookingsCount = appointments.filter((a) => a.slot && a.slot.slotDate > todayStr).length;
   const diagnosticOrders: any[] = diagnosticOrdersData || [];
   const pendingDiagnostics = diagnosticOrders.filter(
-    (o) => o.status === 'REQUESTED' || o.status === 'SAMPLE_COLLECTED'
+    (o) =>
+      o.status === DiagnosticStatus.REQUESTED ||
+      o.status === DiagnosticStatus.SAMPLE_COLLECTED ||
+      o.status === DiagnosticStatus.IN_PROGRESS
   );
   const completedDiagnostics = diagnosticOrders.filter(
-    (o) => o.status === 'REPORT_UPLOADED' || o.status === 'REVIEWED' || Boolean(o.report)
+    (o) => o.status === DiagnosticStatus.COMPLETED || Boolean(o.report)
   );
   const clinicDoctors: any[] = clinicDoctorsData || [];
   const availableDoctors: any[] = availableDoctorsData || [];
@@ -271,10 +330,8 @@ export const ClinicDashboard: React.FC = () => {
       return res?.data;
     },
     onSuccess: (data) => {
-      setFeedback({
-        type: 'success',
-        message: `Walk-in patient ${data.patient.fullName} registered successfully!`,
-      });
+      const patient = data?.patient;
+      setWalkInModalError(null);
       setWalkInModalOpen(false);
       setWalkInForm({
         fullName: '',
@@ -285,9 +342,22 @@ export const ClinicDashboard: React.FC = () => {
         emergencyContact: '',
       });
       queryClient.invalidateQueries({ queryKey: ['clinic-today-ops'] });
+      if (walkInAssignAfterSave && patient?.id) {
+        setWalkInAssignAfterSave(false);
+        navigate(
+          `/patient/book?patientId=${patient.id}&patientName=${encodeURIComponent(patient.fullName || '')}`
+        );
+        return;
+      }
+      setWalkInAssignAfterSave(false);
+      setFeedback({
+        type: 'success',
+        message: `Walk-in patient ${patient?.fullName || ''} registered! Assign a doctor slot from Walk-In Booking so they appear in Live Queue.`,
+      });
     },
     onError: (err: any) => {
-      setFeedback({ type: 'error', message: err?.message || 'Failed to register walk-in patient.' });
+      setWalkInAssignAfterSave(false);
+      setWalkInModalError(err?.message || 'Failed to register walk-in patient.');
     },
   });
 
@@ -297,6 +367,7 @@ export const ClinicDashboard: React.FC = () => {
       return res?.data;
     },
     onSuccess: (data) => {
+      setCheckInModalError(null);
       setFeedback({
         type: 'success',
         message: `Patient checked in! Assigned Queue Token #${data.queueToken}`,
@@ -305,7 +376,7 @@ export const ClinicDashboard: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['clinic-today-ops'] });
     },
     onError: (err: any) => {
-      setFeedback({ type: 'error', message: err?.message || 'Failed to check in patient.' });
+      setCheckInModalError(err?.message || 'Failed to check in patient.');
     },
   });
 
@@ -464,6 +535,29 @@ export const ClinicDashboard: React.FC = () => {
     },
   });
 
+  const openCheckInModal = (apt: any) => {
+    setCheckInModalError(null);
+    setVitalsForm({
+      bp: '120/80',
+      pulse: 74,
+      temperature: '98.6 F',
+      spo2: 98,
+      weightKg: 68,
+    });
+    setCheckInModalData(apt);
+  };
+
+  const closeBoothCallModal = async () => {
+    if (!activeBoothCall) return;
+    const targetId = activeBoothCall.id;
+    setActiveBoothCall(null);
+    try {
+      await api.post(`/consultations/${targetId}/end-call`);
+    } catch {
+      // ignore if session already ended
+    }
+  };
+
   const createSlotMutation = useMutation({
     mutationFn: async ({
       doctorId,
@@ -482,12 +576,15 @@ export const ClinicDashboard: React.FC = () => {
       return res?.data;
     },
     onSuccess: (data) => {
+      setSlotModalError(null);
       setFeedback({ type: 'success', message: data?.message || 'Consultation slot(s) published.' });
       setSlotModalDoctor(null);
       queryClient.invalidateQueries({ queryKey: ['clinic-doctors'] });
+      queryClient.invalidateQueries({ queryKey: ['available-slots'] });
+      queryClient.invalidateQueries({ queryKey: ['clinics-booking-all'] });
     },
     onError: (err: any) => {
-      setFeedback({ type: 'error', message: err?.message || 'Failed to publish consultation slot(s).' });
+      setSlotModalError(err?.message || 'Failed to publish consultation slot(s).');
     },
   });
 
@@ -577,7 +674,7 @@ export const ClinicDashboard: React.FC = () => {
                 apt.status === AppointmentStatus.PATIENT_ARRIVED) && (
                 <button
                   type="button"
-                  onClick={() => setCheckInModalData(apt)}
+                  onClick={() => openCheckInModal(apt)}
                   className="w-full py-2 px-3 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-semibold text-xs transition-colors shadow-sm cursor-pointer"
                 >
                   Check-In &amp; Vitals
@@ -683,7 +780,7 @@ export const ClinicDashboard: React.FC = () => {
                   apt.status === AppointmentStatus.PATIENT_ARRIVED) && (
                   <button
                     type="button"
-                    onClick={() => setCheckInModalData(apt)}
+                    onClick={() => openCheckInModal(apt)}
                     className="px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg font-semibold text-xs transition-colors shadow-sm cursor-pointer"
                   >
                     Check-In &amp; Vitals
@@ -818,6 +915,18 @@ export const ClinicDashboard: React.FC = () => {
             </button>
           </div>
         </div>
+      )}
+
+      {/* Query Error Banners */}
+      {(queueError || diagnosticsError || doctorsError) && (
+        <QueryErrorBanner
+          message="Some clinic operations data failed to load. Retry to sync live queue, doctors, and lab orders."
+          onRetry={() => {
+            if (queueError) refetchQueue();
+            if (diagnosticsError) refetchDiagnostics();
+            if (doctorsError) refetchDoctors();
+          }}
+        />
       )}
 
       {/* Global Feedback Banner */}
@@ -1470,9 +1579,10 @@ export const ClinicDashboard: React.FC = () => {
                         <button
                           type="button"
                           onClick={() => {
+                            setSlotModalError(null);
                             setSlotModalDoctor(doc);
                             setSlotForm({
-                              slotDate: new Date().toISOString().split('T')[0],
+                              slotDate: getClinicTodayDate(),
                               startTime: '10:00',
                               endTime: '10:30',
                             });
@@ -1504,15 +1614,12 @@ export const ClinicDashboard: React.FC = () => {
                       <button
                         type="button"
                         disabled={removeDoctorMutation.isPending}
-                        onClick={() => {
-                          if (
-                            window.confirm(
-                              `Remove ${formatDoctorName(doc.fullName)} from your clinic roster?`
-                            )
-                          ) {
-                            removeDoctorMutation.mutate(doc.id);
-                          }
-                        }}
+                        onClick={() =>
+                          setConfirmRemoveDoctor({
+                            id: doc.id,
+                            name: formatDoctorName(doc.fullName),
+                          })
+                        }
                         className="inline-flex items-center space-x-1 px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
@@ -1534,17 +1641,44 @@ export const ClinicDashboard: React.FC = () => {
       {/* Modal 1: Walk-In Registration */}
       {walkInModalOpen && (
         <div
-          onClick={() => setWalkInModalOpen(false)}
+          onClick={() => {
+            if (!walkInMutation.isPending) {
+              setWalkInModalOpen(false);
+              setWalkInModalError(null);
+            }
+          }}
           className="fixed inset-0 z-50 !m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4"
           >
-            <h3 className="text-lg font-bold text-slate-900">On-Site Walk-In Patient Registration</h3>
-            <p className="text-xs text-slate-500">
-              Create a quick patient profile for patients visiting the clinic physically.
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">On-Site Walk-In Patient Registration</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Create or look up a walk-in patient profile, then immediately assign them to a doctor slot.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={walkInMutation.isPending}
+                onClick={() => {
+                  setWalkInModalOpen(false);
+                  setWalkInModalError(null);
+                }}
+                aria-label="Close walk-in modal"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {walkInModalError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+                <span>{walkInModalError}</span>
+              </div>
+            )}
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
@@ -1558,7 +1692,7 @@ export const ClinicDashboard: React.FC = () => {
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
                     Mobile Phone
@@ -1577,6 +1711,8 @@ export const ClinicDashboard: React.FC = () => {
                   </label>
                   <input
                     type="number"
+                    min={0}
+                    max={120}
                     value={walkInForm.age}
                     onChange={(e) =>
                       setWalkInForm({ ...walkInForm, age: parseInt(e.target.value) || 0 })
@@ -1584,33 +1720,83 @@ export const ClinicDashboard: React.FC = () => {
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
+                    Gender
+                  </label>
+                  <select
+                    value={walkInForm.gender}
+                    onChange={(e) => setWalkInForm({ ...walkInForm, gender: e.target.value })}
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
+                  >
+                    <option value="MALE">Male</option>
+                    <option value="FEMALE">Female</option>
+                    <option value="OTHER">Other</option>
+                  </select>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-                  Address / Village
-                </label>
-                <input
-                  type="text"
-                  value={walkInForm.address}
-                  onChange={(e) => setWalkInForm({ ...walkInForm, address: e.target.value })}
-                  placeholder="Village / Locality"
-                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
+                    Address / Village
+                  </label>
+                  <input
+                    type="text"
+                    value={walkInForm.address}
+                    onChange={(e) => setWalkInForm({ ...walkInForm, address: e.target.value })}
+                    placeholder="Village / Locality"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
+                    Emergency Contact
+                  </label>
+                  <input
+                    type="text"
+                    value={walkInForm.emergencyContact}
+                    onChange={(e) =>
+                      setWalkInForm({ ...walkInForm, emergencyContact: e.target.value })
+                    }
+                    placeholder="Guardian Phone"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
+                  />
+                </div>
               </div>
             </div>
-            <div className="flex justify-end space-x-2 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-slate-100">
               <button
-                onClick={() => setWalkInModalOpen(false)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700"
+                type="button"
+                disabled={walkInMutation.isPending}
+                onClick={() => {
+                  setWalkInModalOpen(false);
+                  setWalkInModalError(null);
+                }}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700 cursor-pointer"
               >
                 Cancel
               </button>
               <button
-                onClick={() => walkInMutation.mutate(walkInForm)}
+                type="button"
+                onClick={() => {
+                  setWalkInAssignAfterSave(false);
+                  walkInMutation.mutate(walkInForm);
+                }}
                 disabled={!walkInForm.fullName || !walkInForm.phone || walkInMutation.isPending}
-                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold shadow-sm"
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-50"
               >
-                {walkInMutation.isPending ? 'Registering...' : 'Save & Register Walk-In'}
+                {walkInMutation.isPending && !walkInAssignAfterSave ? 'Saving...' : 'Save Profile Only'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWalkInAssignAfterSave(true);
+                  walkInMutation.mutate(walkInForm);
+                }}
+                disabled={!walkInForm.fullName || !walkInForm.phone || walkInMutation.isPending}
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                {walkInMutation.isPending && walkInAssignAfterSave ? 'Registering...' : 'Save & Assign Doctor Slot'}
               </button>
             </div>
           </div>
@@ -1620,21 +1806,48 @@ export const ClinicDashboard: React.FC = () => {
       {/* Modal 2: Check-In with Live Vitals */}
       {checkInModalData && (
         <div
-          onClick={() => setCheckInModalData(null)}
+          onClick={() => {
+            if (!checkInMutation.isPending) {
+              setCheckInModalData(null);
+              setCheckInModalError(null);
+            }
+          }}
           className="fixed inset-0 z-50 !m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4"
           >
-            <h3 className="text-lg font-bold text-slate-900">Patient Arrival Check-In</h3>
-            <p className="text-xs text-slate-500">
-              Checking in{' '}
-              <span className="font-semibold text-slate-800">
-                {checkInModalData.patient?.fullName}
-              </span>
-              . Record patient vitals to transmit to the remote doctor.
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Patient Arrival Check-In</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Checking in{' '}
+                  <span className="font-semibold text-slate-800">
+                    {checkInModalData.patient?.fullName}
+                  </span>
+                  . Record patient vitals to transmit to the remote doctor.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={checkInMutation.isPending}
+                onClick={() => {
+                  setCheckInModalData(null);
+                  setCheckInModalError(null);
+                }}
+                aria-label="Close check-in modal"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {checkInModalError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+                <span>{checkInModalError}</span>
+              </div>
+            )}
             <div className="space-y-3">
               <div className="grid grid-cols-2 gap-3">
                 <div>
@@ -1664,10 +1877,10 @@ export const ClinicDashboard: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
-                    Temperature
+                    Temp
                   </label>
                   <input
                     type="text"
@@ -1690,17 +1903,36 @@ export const ClinicDashboard: React.FC = () => {
                     className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
+                    Weight (kg)
+                  </label>
+                  <input
+                    type="number"
+                    value={vitalsForm.weightKg}
+                    onChange={(e) =>
+                      setVitalsForm({ ...vitalsForm, weightKg: parseInt(e.target.value) || 0 })
+                    }
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-sm"
+                  />
+                </div>
               </div>
             </div>
 
             <div className="flex justify-end space-x-2 pt-2 border-t border-slate-100">
               <button
-                onClick={() => setCheckInModalData(null)}
-                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700"
+                type="button"
+                disabled={checkInMutation.isPending}
+                onClick={() => {
+                  setCheckInModalData(null);
+                  setCheckInModalError(null);
+                }}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 rounded-xl text-xs font-semibold text-slate-700 cursor-pointer"
               >
                 Cancel
               </button>
               <button
+                type="button"
                 onClick={() =>
                   checkInMutation.mutate({
                     appointmentId: checkInModalData.id,
@@ -1708,7 +1940,7 @@ export const ClinicDashboard: React.FC = () => {
                   })
                 }
                 disabled={checkInMutation.isPending}
-                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold shadow-sm"
+                className="px-4 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-semibold shadow-sm cursor-pointer disabled:opacity-50"
               >
                 {checkInMutation.isPending ? 'Checking in...' : 'Confirm Check-In & Queue'}
               </button>
@@ -1869,8 +2101,17 @@ export const ClinicDashboard: React.FC = () => {
 
       {/* Modal 4: Add Clinic Doctor (Assign Existing or Register New) */}
       {addDoctorModalOpen && (
-        <div className="fixed inset-0 z-50 !m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="bg-white rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4">
+        <div
+          onClick={() => {
+            setAddDoctorModalOpen(false);
+            setDoctorModalError(null);
+          }}
+          className="fixed inset-0 z-50 !m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 overflow-y-auto"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl max-w-xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4"
+          >
             <div className="flex items-start justify-between">
               <div>
                 <h3 className="text-lg font-bold text-slate-900">Add Doctor to Clinic</h3>
@@ -1934,7 +2175,11 @@ export const ClinicDashboard: React.FC = () => {
                   <label className="block text-xs font-semibold text-slate-700 uppercase mb-1.5">
                     Select Verified Network Doctor
                   </label>
-                  {availableDoctors.length === 0 ? (
+                  {loadingAvailableDoctors ? (
+                    <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-500">
+                      Loading verified network doctors...
+                    </div>
+                  ) : availableDoctors.length === 0 ? (
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
                       No additional verified doctors available to assign right now. Switch to{' '}
                       <button
@@ -2188,21 +2433,49 @@ export const ClinicDashboard: React.FC = () => {
       {/* Modal 5: Create Consultation Slot / Schedule */}
       {slotModalDoctor && (
         <div
-          onClick={() => setSlotModalDoctor(null)}
+          onClick={() => {
+            if (!createSlotMutation.isPending) {
+              setSlotModalDoctor(null);
+              setSlotModalError(null);
+            }
+          }}
           className="fixed inset-0 z-50 !m-0 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl space-y-4"
           >
-            <h3 className="text-lg font-bold text-slate-900">Publish Consultation Slots</h3>
-            <p className="text-xs text-slate-500">
-              Schedule appointment availability for{' '}
-              <span className="font-semibold text-slate-800">
-                {formatDoctorName(slotModalDoctor.fullName)}
-              </span>{' '}
-              ({slotModalDoctor.specialization}).
-            </p>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Publish Consultation Slots</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Schedule appointment availability for{' '}
+                  <span className="font-semibold text-slate-800">
+                    {formatDoctorName(slotModalDoctor.fullName)}
+                  </span>{' '}
+                  ({slotModalDoctor.specialization}).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={createSlotMutation.isPending}
+                onClick={() => {
+                  setSlotModalDoctor(null);
+                  setSlotModalError(null);
+                }}
+                aria-label="Close slot modal"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {slotModalError && (
+              <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-medium flex items-center space-x-2">
+                <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+                <span>{slotModalError}</span>
+              </div>
+            )}
 
             {/* Mode Switcher */}
             <div className="grid grid-cols-2 gap-2 p-1 bg-slate-100 rounded-xl">
@@ -2392,7 +2665,7 @@ export const ClinicDashboard: React.FC = () => {
       {activeBoothCall &&
         createPortal(
           <div
-            onClick={() => setActiveBoothCall(null)}
+            onClick={closeBoothCallModal}
             className="fixed inset-0 z-[100] !m-0 flex items-center justify-center bg-slate-950/75 backdrop-blur-md p-2 sm:p-6"
           >
             <div
@@ -2410,7 +2683,7 @@ export const ClinicDashboard: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setActiveBoothCall(null)}
+                  onClick={closeBoothCallModal}
                   aria-label="Close clinic video booth"
                   className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer flex-shrink-0"
                 >
@@ -2426,12 +2699,29 @@ export const ClinicDashboard: React.FC = () => {
                   activeBoothCall.doctor?.specialization || 'Specialist'
                 })`}
                 showEndCallButton
-                onCallEnded={() => setActiveBoothCall(null)}
+                onCallEnded={closeBoothCallModal}
               />
             </div>
           </div>,
           document.body
         )}
+
+      <ConfirmModal
+        isOpen={Boolean(confirmRemoveDoctor)}
+        title="Remove Clinic Doctor?"
+        message={`Are you sure you want to remove ${confirmRemoveDoctor?.name || 'this doctor'} from your clinic roster? Future unbooked appointments with this doctor will no longer be schedulable at your facility.`}
+        confirmLabel="Remove Doctor"
+        tone="danger"
+        isPending={removeDoctorMutation.isPending}
+        onCancel={() => setConfirmRemoveDoctor(null)}
+        onConfirm={() => {
+          if (confirmRemoveDoctor) {
+            removeDoctorMutation.mutate(confirmRemoveDoctor.id, {
+              onSettled: () => setConfirmRemoveDoctor(null),
+            });
+          }
+        }}
+      />
     </div>
   );
 };

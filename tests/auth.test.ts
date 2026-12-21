@@ -64,4 +64,32 @@ describe('Authentication & Session Engine', () => {
     expect(res.body.success).toBe(false);
     expect(res.body.error.code).toBe('INVALID_CREDENTIALS');
   });
+
+  it('TEST-AUTH-005: should allow authenticated Doctor and Staff to update profile info & reject invalid password change', async () => {
+    const docLogin = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ identifier: 'doctor.amit@health.local', password: 'DevPass123!' });
+    const docToken = docLogin.body.data.accessToken;
+
+    const docUpdate = await request(app)
+      .put('/api/v1/auth/profile')
+      .set('Authorization', `Bearer ${docToken}`)
+      .send({
+        bio: 'Updated bio for profile test.',
+        experienceYears: 12,
+      });
+
+    expect(docUpdate.status).toBe(200);
+    expect(docUpdate.body.success).toBe(true);
+    expect(docUpdate.body.data.doctor.bio).toBe('Updated bio for profile test.');
+    expect(docUpdate.body.data.doctor.experienceYears).toBe(12);
+
+    const badPass = await request(app)
+      .post('/api/v1/auth/change-password')
+      .set('Authorization', `Bearer ${docToken}`)
+      .send({ currentPassword: 'WrongCurrentPassword!', newPassword: 'NewPassword123!' });
+
+    expect(badPass.status).toBe(400);
+    expect(badPass.body.error.code).toBe('INVALID_CURRENT_PASSWORD');
+  });
 });

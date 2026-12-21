@@ -1,5 +1,5 @@
 import React from 'react';
-import { NavLink } from 'react-router-dom';
+import { Link, NavLink } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useQuery } from '@tanstack/react-query';
 import api from '../../services/api';
@@ -131,6 +131,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobile = false, onNavigate }) 
       icon: Stethoscope,
       badge: clinicDoctorsCount > 0 ? clinicDoctorsCount : null,
     },
+    { to: '/clinic/profile', label: 'My Profile', icon: User, badge: null },
   ];
 
   const doctorLinks = [
@@ -142,6 +143,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobile = false, onNavigate }) 
       badge: doctorWaitingCount > 0 ? doctorWaitingCount : null,
     },
     { to: '/doctor/completed', label: 'Completed Consultations', icon: FileText, badge: null },
+    { to: '/doctor/profile', label: 'My Profile', icon: User, badge: null },
   ];
 
   const adminLinks = [
@@ -154,15 +156,20 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobile = false, onNavigate }) 
       badge: pendingCount > 0 ? pendingCount : null,
     },
     { to: '/admin/audit-logs', label: 'Security & Audits', icon: Shield, badge: null },
+    { to: '/admin/profile', label: 'My Profile', icon: User, badge: null },
   ];
 
   let links = patientLinks;
+  let profilePath = '/patient/profile';
   if (user.role === UserRole.CLINIC_STAFF || user.role === UserRole.CLINIC_ADMIN) {
     links = clinicLinks;
+    profilePath = '/clinic/profile';
   } else if (user.role === UserRole.DOCTOR) {
     links = doctorLinks;
+    profilePath = '/doctor/profile';
   } else if (user.role === UserRole.MASTER_ADMIN) {
     links = adminLinks;
+    profilePath = '/admin/profile';
   }
 
   const initials = (user.fullName || 'U')
@@ -214,18 +221,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ mobile = false, onNavigate }) 
       </div>
 
       <div className="mt-auto pt-4 border-t border-slate-100">
-        <div className="p-3 bg-slate-50/90 rounded-xl border border-slate-200/70 flex items-center space-x-3">
+        <Link
+          to={profilePath}
+          onClick={onNavigate}
+          className="p-3 bg-slate-50/90 hover:bg-teal-50/70 rounded-xl border border-slate-200/70 hover:border-teal-300 flex items-center space-x-3 transition-all group"
+          title="Manage your profile & account settings"
+        >
           <div className="w-8 h-8 rounded-full bg-teal-600 text-white flex items-center justify-center text-xs font-bold flex-shrink-0 shadow-sm">
             {initials}
           </div>
           <div className="min-w-0">
             <div className="text-[11px] text-slate-400 font-medium leading-tight">Signed in as</div>
-            <div className="text-sm font-semibold text-slate-800 truncate">{user.fullName}</div>
+            <div className="text-sm font-semibold text-slate-800 group-hover:text-teal-800 truncate">{user.fullName}</div>
             <div className="text-[10px] text-teal-600 font-bold uppercase tracking-wide mt-0.5">
               {user.role.replace('_', ' ')}
             </div>
           </div>
-        </div>
+        </Link>
       </div>
     </aside>
   );

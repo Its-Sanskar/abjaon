@@ -6,6 +6,8 @@ import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { getSocket } from '../../services/socket';
 import { TeleConsultVideoRoom } from '../../components/consultation/TeleConsultVideoRoom';
+import { QueryErrorBanner } from '../../components/ui/QueryErrorBanner';
+import { formatAppointmentDateLabel, getClinicTodayDate } from '../../utils/date';
 import { AppointmentStatus } from '../../../shared/enums';
 import {
   Calendar,
@@ -34,14 +36,19 @@ export const PatientAppointmentsPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'ALL' | 'UPCOMING' | 'HISTORY'>('ALL');
   const [cancelTarget, setCancelTarget] = useState<any>(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const [activeVideoApt, setActiveVideoApt] = useState<any>(null);
   const [incomingCallAlert, setIncomingCallAlert] = useState<any>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const todayStr = getClinicTodayDate();
 
   useEffect(() => {
     if (!user?.patientId) return;
     const socket = getSocket();
-    socket.emit('join_patient_room', user.patientId);
+    const joinPatientRoom = () => {
+      socket.emit('join_patient_room', user.patientId);
+    };
+    joinPatientRoom();
 
     const handleCallStarted = (payload: any) => {
       setIncomingCallAlert(payload);
@@ -52,29 +59,29 @@ export const PatientAppointmentsPage: React.FC = () => {
       setIncomingCallAlert((prev: any) =>
         prev?.appointmentId === payload?.appointmentId ? null : prev
       );
+      setActiveVideoApt((prev: any) =>
+        prev?.id === payload?.appointmentId ? null : prev
+      );
       queryClient.invalidateQueries({ queryKey: ['my-appointments'] });
     };
 
+    const handleQueueUpdated = () => {
+      queryClient.invalidateQueries({ queryKey: ['my-appointments'] });
+    };
+
+    socket.on('connect', joinPatientRoom);
     socket.on('consultation:call_started', handleCallStarted);
     socket.on('consultation:call_ended', handleCallEnded);
+    socket.on('queue:updated', handleQueueUpdated);
     return () => {
+      socket.off('connect', joinPatientRoom);
       socket.off('consultation:call_started', handleCallStarted);
       socket.off('consultation:call_ended', handleCallEnded);
+      socket.off('queue:updated', handleQueueUpdated);
     };
   }, [user?.patientId, queryClient]);
 
-  useEffect(() => {
-    if (!cancelTarget) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !cancelMutation.isPending) {
-        setCancelTarget(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cancelTarget]);
-
-  const { data: appointmentsData, isLoading } = useQuery({
+  const { data: appointmentsData, isLoading, isError, refetch } = useQuery({
     queryKey: ['my-appointments'],
     queryFn: async () => {
       const res: any = await api.get('/appointments/my');
@@ -92,15 +99,38 @@ export const PatientAppointmentsPage: React.FC = () => {
       setFeedback({ type: 'success', message: data?.message || 'Appointment cancelled and slot released.' });
       setCancelTarget(null);
       setCancelReason('');
+      setCancelError(null);
       queryClient.invalidateQueries({ queryKey: ['my-appointments'] });
       queryClient.invalidateQueries({ queryKey: ['available-slots'] });
       queryClient.invalidateQueries({ queryKey: ['clinics-booking-all'] });
     },
     onError: (err: any) => {
-      setFeedback({ type: 'error', message: err?.message || 'Failed to cancel appointment.' });
-      setCancelTarget(null);
+      setCancelError(err?.message || 'Failed to cancel appointment.');
     },
   });
+
+  useEffect(() => {
+    if (!cancelTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !cancelMutation.isPending) {
+        setCancelTarget(null);
+        setCancelError(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [cancelTarget, cancelMutation.isPending]);
+
+  const closeActiveVideoRoom = async () => {
+    if (!activeVideoApt) return;
+    const targetId = activeVideoApt.id;
+    setActiveVideoApt(null);
+    try {
+      await api.post(`/consultations/${targetId}/end-call`);
+    } catch {
+      // ignore if call already closed
+    }
+  };
 
   const appointments: any[] = appointmentsData || [];
   const upcomingStatuses = new Set<string>([
@@ -222,6 +252,13 @@ export const PatientAppointmentsPage: React.FC = () => {
             </button>
           </div>
         </div>
+      )}
+
+      {isError && (
+        <QueryErrorBanner
+          message="Unable to load your appointments. Please check your connection and try again."
+          onRetry={() => refetch()}
+        />
       )}
 
       {feedback && (
@@ -367,6 +404,7 @@ export const PatientAppointmentsPage: React.FC = () => {
                       onClick={() => {
                         setCancelTarget(apt);
                         setCancelReason('');
+                        setCancelError(null);
                       }}
                       className="inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 transition-colors cursor-pointer"
                     >
@@ -423,7 +461,10 @@ export const PatientAppointmentsPage: React.FC = () => {
                     <div className="text-slate-400 font-semibold uppercase text-[10px]">
                       Date &amp; Slot
                     </div>
-                    <div className="font-bold text-slate-900 tabular-nums">{apt.slot?.slotDate}</div>
+                    <div className="font-bold text-slate-900 tabular-nums flex items-center gap-1.5">
+                      <span>{formatAppointmentDateLabel(apt.slot?.slotDate, todayStr)}</span>
+                      <span className="text-xs font-normal text-slate-400">({apt.slot?.slotDate})</span>
+                    </div>
                     <div className="text-slate-500 tabular-nums">
                       {apt.slot?.startTime} - {apt.slot?.endTime}
                     </div>
@@ -481,6 +522,12 @@ export const PatientAppointmentsPage: React.FC = () => {
                 <strong>{cancelTarget.clinic?.name}</strong> ({cancelTarget.slot?.slotDate} at{' '}
                 {cancelTarget.slot?.startTime}) will immediately release the slot. Appointments can be cancelled up to 2 hours before the scheduled time.
               </p>
+              {cancelError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0 mt-0.5" />
+                  <span>{cancelError}</span>
+                </div>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 uppercase mb-1">
                   Cancellation Reason (Optional)
@@ -524,7 +571,7 @@ export const PatientAppointmentsPage: React.FC = () => {
       {activeVideoApt &&
         createPortal(
           <div
-            onClick={() => setActiveVideoApt(null)}
+            onClick={closeActiveVideoRoom}
             className="fixed inset-0 z-[100] !m-0 flex items-center justify-center bg-slate-950/75 backdrop-blur-md p-2 sm:p-6"
           >
             <div
@@ -542,7 +589,7 @@ export const PatientAppointmentsPage: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setActiveVideoApt(null)}
+                  onClick={closeActiveVideoRoom}
                   aria-label="Close video call"
                   className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 cursor-pointer flex-shrink-0"
                 >
@@ -558,7 +605,7 @@ export const PatientAppointmentsPage: React.FC = () => {
                   activeVideoApt.clinic?.name || 'Partner Clinic'
                 }`}
                 showEndCallButton
-                onCallEnded={() => setActiveVideoApt(null)}
+                onCallEnded={closeActiveVideoRoom}
               />
             </div>
           </div>,
