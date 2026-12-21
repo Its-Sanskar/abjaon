@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { UserRole } from '../../../shared/enums';
 import { PENDING_APP_STORAGE_KEY } from './ApplicationStatusPage';
+import { AbjaOnLogo } from '../../components/brand/AbjaOnBrand';
 
 export const LoginPage: React.FC = () => {
   const [identifier, setIdentifier] = useState(
@@ -105,12 +106,20 @@ export const LoginPage: React.FC = () => {
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
       {/* Branding Header */}
       <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
-        <div className="inline-flex w-14 h-14 rounded-2xl bg-teal-500 items-center justify-center text-white shadow-xl shadow-teal-500/30 mb-4 ring-4 ring-teal-500/20">
-          <Activity className="w-8 h-8" />
-        </div>
-        <h1 className="text-3xl font-extrabold text-white tracking-tight">Health & Clinic Network</h1>
-        <p className="mt-2 text-sm text-teal-200/80">
-          Enterprise Healthcare Gateway • Clinics, Doctors & Patients
+        <Link to="/" className="inline-block mb-3 hover:scale-[1.02] transition-transform">
+          <AbjaOnLogo variant="card" />
+        </Link>
+        <h1
+          className="text-3xl font-extrabold text-white tracking-tight"
+          style={{ fontFamily: "'Outfit', 'Inter', sans-serif" }}
+        >
+          Abja<span className="text-emerald-400">On</span>
+        </h1>
+        <p className="mt-1.5 text-xs font-bold uppercase tracking-widest text-teal-300">
+          Online Doctor Consultation • Doctor On Call
+        </p>
+        <p className="mt-1 text-xs text-slate-300/80">
+          Patients, Partner Clinics &amp; Verified Specialists Gateway
         </p>
       </div>
 
@@ -250,7 +259,7 @@ export const LoginPage: React.FC = () => {
           {/* Production Security & Compliance Notice */}
           <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-center space-x-2 text-[11px] text-slate-400 text-center">
             <ShieldCheck className="w-3.5 h-3.5 text-teal-600 flex-shrink-0" />
-            <span>256-bit TLS Encrypted • HIPAA &amp; ABHA / NDHM Compliant Session</span>
+            <span>AbjaOn Encrypted Portal • HIPAA &amp; ABHA / NDHM Ready</span>
           </div>
         </div>
 

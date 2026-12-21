@@ -14,6 +14,7 @@ import {
 import api from '../../services/api';
 import { useAuth } from '../../context/AuthContext';
 import { UserRole } from '../../../shared/enums';
+import { AbjaOnLogo } from '../../components/brand/AbjaOnBrand';
 
 export interface ApplicationStatusDetails {
   status: 'PENDING_VERIFICATION' | 'REJECTED';
@@ -142,11 +143,11 @@ export const ApplicationStatusPage: React.FC = () => {
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
       {/* Brand Header */}
       <div className="sm:mx-auto sm:w-full sm:max-w-xl text-center mb-6">
-        <div className="inline-flex w-14 h-14 rounded-2xl bg-teal-500 items-center justify-center text-white shadow-xl shadow-teal-500/30 mb-4 ring-4 ring-teal-500/20">
-          {isClinic ? <Building2 className="w-8 h-8" /> : <Stethoscope className="w-8 h-8" />}
-        </div>
+        <Link to="/" className="inline-block mb-3 hover:scale-[1.02] transition-transform">
+          <AbjaOnLogo variant="card" />
+        </Link>
         <h1 className="text-3xl font-extrabold text-white tracking-tight">
-          {isClinic ? 'Partner Clinic Verification' : 'Medical Doctor Verification'}
+          {isClinic ? 'AbjaOn Clinic Verification' : 'AbjaOn Doctor Verification'}
         </h1>
         <p className="mt-2 text-sm text-teal-200/80">
           {isClinic

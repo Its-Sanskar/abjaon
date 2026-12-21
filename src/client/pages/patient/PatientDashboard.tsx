@@ -71,7 +71,7 @@ export const PatientDashboard: React.FC = () => {
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
           <div className="max-w-2xl">
             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-teal-500/30 text-teal-100 mb-3 border border-teal-400/30">
-              🏥 Connected Healthcare Network
+              AbjaOn • Doctor On Call Network
             </span>
             <h1 className="text-2xl sm:text-3xl font-extrabold text-white">
               Welcome back, {user?.fullName || 'Patient'}

@@ -520,7 +520,7 @@ export const DoctorCompletedConsultationsPage: React.FC = () => {
               <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-4">
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-teal-700 uppercase tracking-wider">
-                    Electronic Medical Prescription
+                    AbjaOn • Electronic Medical Prescription
                   </div>
                   <h2 className="text-xl font-extrabold text-slate-900 mt-0.5">
                     {printRxRecord.clinic?.name}

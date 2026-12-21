@@ -7,6 +7,7 @@ import { LoginPage } from './pages/auth/LoginPage';
 import { RegisterPage } from './pages/auth/RegisterPage';
 import { RegisterClinicPage } from './pages/auth/RegisterClinicPage';
 import { ApplicationStatusPage } from './pages/auth/ApplicationStatusPage';
+import { LandingPage } from './pages/public/LandingPage';
 import { PatientDashboard } from './pages/patient/PatientDashboard';
 import { ClinicDiscoveryPage } from './pages/patient/ClinicDiscoveryPage';
 import { ClinicDetailPage } from './pages/patient/ClinicDetailPage';
@@ -41,7 +42,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedRoles?: UserR
   if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <div className="text-sm font-semibold text-teal-700 animate-pulse">Loading Health Platform...</div>
+        <div className="text-sm font-semibold text-teal-700 animate-pulse">Loading AbjaOn...</div>
       </div>
     );
   }
@@ -57,23 +58,9 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode; allowedRoles?: UserR
   return <>{children}</>;
 };
 
-// Root Router Redirector
-const RootRedirect: React.FC = () => {
-  const { user, isLoading } = useAuth();
-  if (isLoading) return null;
-  if (!user) return <Navigate to="/login" replace />;
-
-  switch (user.role) {
-    case UserRole.DOCTOR:
-      return <Navigate to="/doctor/dashboard" replace />;
-    case UserRole.CLINIC_STAFF:
-    case UserRole.CLINIC_ADMIN:
-      return <Navigate to="/clinic/dashboard" replace />;
-    case UserRole.MASTER_ADMIN:
-      return <Navigate to="/admin/dashboard" replace />;
-    default:
-      return <Navigate to="/patient/dashboard" replace />;
-  }
+// Public Landing / Authenticated Root Redirector
+const HomeRoute: React.FC = () => {
+  return <LandingPage />;
 };
 
 export const App: React.FC = () => {
@@ -82,7 +69,8 @@ export const App: React.FC = () => {
       <AuthProvider>
         <BrowserRouter>
           <Routes>
-            {/* Public Auth Routes */}
+            {/* Public Brand Landing & Auth Routes */}
+            <Route path="/" element={<HomeRoute />} />
             <Route path="/login" element={<LoginPage />} />
             <Route path="/register" element={<RegisterPage />} />
             <Route path="/register-clinic" element={<RegisterClinicPage />} />
@@ -97,7 +85,6 @@ export const App: React.FC = () => {
                 </ProtectedRoute>
               }
             >
-              <Route path="/" element={<RootRedirect />} />
 
               {/* Patient Routes */}
               <Route

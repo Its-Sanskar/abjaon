@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { Gender } from '../../../shared/enums';
 import { INDIAN_CITIES } from '../../../shared/indian-cities';
+import { AbjaOnLogo } from '../../components/brand/AbjaOnBrand';
 
 type RoleTab = 'PATIENT' | 'DOCTOR';
 
@@ -191,22 +192,18 @@ export const RegisterPage: React.FC = () => {
       <div className="sm:mx-auto sm:w-full sm:max-w-xl">
         {/* Header Branding */}
         <div className="text-center mb-6">
-          <div className="inline-flex w-12 h-12 rounded-2xl bg-teal-500 items-center justify-center text-white shadow-lg shadow-teal-500/30 mb-3 ring-4 ring-teal-500/20">
-            {selectedRole === 'PATIENT' ? (
-              <Activity className="w-6 h-6" />
-            ) : (
-              <Stethoscope className="w-6 h-6" />
-            )}
-          </div>
+          <Link to="/" className="inline-block mb-3 hover:scale-[1.02] transition-transform">
+            <AbjaOnLogo variant="card" />
+          </Link>
           <h2 className="text-2xl font-bold text-white tracking-tight">
             {selectedRole === 'PATIENT'
-              ? 'Create Patient Account'
-              : 'Medical Doctor Registration'}
+              ? 'Create Your AbjaOn Account'
+              : 'AbjaOn Specialist Doctor Onboarding'}
           </h2>
           <p className="text-sm text-slate-300 mt-1">
             {selectedRole === 'PATIENT'
-              ? 'Join the digital clinic healthcare network & schedule consultations'
-              : 'Onboard as a verified medical specialist for telehealth & clinic encounters'}
+              ? 'Book verified doctors on call & nearby partner clinic sessions'
+              : 'Join AbjaOn to deliver HD video consultations & digital prescriptions'}
           </p>
         </div>
 

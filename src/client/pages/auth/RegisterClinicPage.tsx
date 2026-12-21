@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import api from '../../services/api';
 import { INDIAN_CITIES } from '../../../shared/indian-cities';
+import { AbjaOnLogo } from '../../components/brand/AbjaOnBrand';
 import {
   Building2,
   MapPin,
@@ -164,14 +165,14 @@ export const RegisterClinicPage: React.FC = () => {
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 flex flex-col justify-center py-12 px-4 sm:px-6 lg:px-8">
       {/* Brand Header */}
       <div className="sm:mx-auto sm:w-full sm:max-w-xl text-center mb-6">
-        <div className="inline-flex w-14 h-14 rounded-2xl bg-teal-500 items-center justify-center text-white shadow-xl shadow-teal-500/30 mb-4 ring-4 ring-teal-500/20">
-          <Building2 className="w-8 h-8" />
-        </div>
+        <Link to="/" className="inline-block mb-3 hover:scale-[1.02] transition-transform">
+          <AbjaOnLogo variant="card" />
+        </Link>
         <h1 className="text-3xl font-extrabold text-white tracking-tight">
-          Partner Clinic Registration
+          AbjaOn Partner Clinic Registration
         </h1>
         <p className="mt-2 text-sm text-teal-200/80">
-          Onboard your physical clinic into the regional telehealth & digital diagnostics network
+          Transform your clinic into an AbjaOn multi-specialty Doctor On Call &amp; diagnostics hub
         </p>
       </div>
 
@@ -192,7 +193,7 @@ export const RegisterClinicPage: React.FC = () => {
                   Application Submitted Successfully!
                 </h2>
                 <p className="text-sm text-slate-600 mt-2 max-w-md mx-auto">
-                  Thank you for applying to partner with Health & Clinic Network. Your application
+                  Thank you for applying to partner with <strong className="text-slate-900">AbjaOn</strong>. Your application
                   for <strong className="text-slate-900">{submissionResult.clinicName}</strong> has
                   been securely recorded.
                 </p>

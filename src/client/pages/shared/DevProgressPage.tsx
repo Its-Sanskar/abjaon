@@ -90,7 +90,7 @@ export const DevProgressPage: React.FC = () => {
               </span>
               <span className="text-xs text-slate-400">Audited: {PLATFORM_AUDIT_SCORECARD.lastAuditedDate}</span>
             </div>
-            <h1 className="text-2xl font-extrabold text-slate-900 mt-2">Health & Clinic Network Platform</h1>
+            <h1 className="text-2xl font-extrabold text-slate-900 mt-2">AbjaOn — Online Doctor Consultation Platform</h1>
             <p className="text-xs text-slate-500 mt-0.5">
               Production Architecture, Milestone Gates & Security Baseline Verification
             </p>

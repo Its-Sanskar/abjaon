@@ -1,8 +1,9 @@
 import React from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useNavigate, Link } from 'react-router-dom';
-import { Activity, LogOut, Menu } from 'lucide-react';
+import { LogOut, Menu } from 'lucide-react';
 import { UserRole } from '../../../shared/enums';
+import { AbjaOnLogo } from '../brand/AbjaOnBrand';
 
 interface NavbarProps {
   onToggleMobileNav?: () => void;
@@ -67,16 +68,8 @@ export const Navbar: React.FC<NavbarProps> = ({ onToggleMobileNav }) => {
               <Menu className="w-5 h-5" />
             </button>
           )}
-          <Link to="/" className="flex items-center space-x-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-teal-600 flex items-center justify-center text-white shadow-sm shadow-teal-600/20 flex-shrink-0">
-              <Activity className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <span className="font-bold text-base text-slate-900 leading-none block tracking-tight">HealthNet</span>
-              <span className="text-[10px] text-teal-600 font-semibold tracking-wider uppercase block mt-0.5">
-                Clinic Network
-              </span>
-            </div>
+          <Link to="/" className="min-w-0 hover:opacity-90 transition-opacity">
+            <AbjaOnLogo variant="navbar" />
           </Link>
         </div>
 
